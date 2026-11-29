@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { ModuleContribution } from '@reisa/module-sdk';
 import { Badge, Button, Dialog, Field, Icon, PageHeading } from '@reisa/ui';
 import type {
+  ReisaAutoLaunchStatus,
   ReisaBridge,
   ReisaConnectionTest,
   ReisaDataDirectory,
@@ -53,6 +54,8 @@ export function SettingsPage({
   const [pendingTarget, setPendingTarget] = useState<string | null>(null);
   const [migrating, setMigrating] = useState(false);
   const [migrationStats, setMigrationStats] = useState<ReisaMigrationStats | null>(null);
+  const [autoLaunch, setAutoLaunch] = useState<ReisaAutoLaunchStatus | null>(null);
+  const [autoLaunchBusy, setAutoLaunchBusy] = useState(false);
 
   useEffect(() => {
     if (!bridge) return;
@@ -69,6 +72,10 @@ export function SettingsPage({
         .getDataDirectory()
         .then(setDataDir)
         .catch(() => setDataDir(null));
+      await bridge.settings
+        .getAutoLaunch()
+        .then(setAutoLaunch)
+        .catch(() => setAutoLaunch(null));
     })();
   }, [bridge]);
 
@@ -156,6 +163,21 @@ export function SettingsPage({
     void bridge.app.restart();
   };
 
+  const toggleAutoLaunch = async () => {
+    if (!bridge || !autoLaunch?.supported || autoLaunchBusy) return;
+    const nextEnabled = !autoLaunch.enabled;
+    setAutoLaunchBusy(true);
+    try {
+      const updated = await bridge.settings.setAutoLaunch(nextEnabled);
+      setAutoLaunch(updated);
+      notify(updated.enabled ? '已开启开机静默启动（驻留系统托盘）。' : '已关闭开机自动启动。');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error));
+    } finally {
+      setAutoLaunchBusy(false);
+    }
+  };
+
   return (
     <div className="workspace-page settings-page">
       <PageHeading eyebrow="MAKE IT YOURS" title="按你的习惯，安放工作空间" />
@@ -219,6 +241,44 @@ export function SettingsPage({
                 <option>简体中文</option>
               </select>
             </Field>
+          </div>
+          <div className="setting-block">
+            <div className="setting-row">
+              <div>
+                <h3>开机静默启动</h3>
+                <p>
+                  {bridge
+                    ? autoLaunch?.supported
+                      ? '开机登录后在后台静默启动并驻留系统托盘；主窗口最小化时也会隐藏到系统托盘。'
+                      : (autoLaunch?.reason ?? '仅打包安装后的桌面应用支持开机自启。')
+                    : '桌面运行时接入后可设置开机自启；主窗口最小化时将隐藏到系统托盘。'}
+                </p>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <Badge tone={autoLaunch?.enabled ? 'success' : ''}>
+                  {!bridge
+                    ? '桌面端可用'
+                    : autoLaunch === null
+                      ? '读取中'
+                      : !autoLaunch.supported
+                        ? '仅打包版可用'
+                        : autoLaunch.enabled
+                          ? '已开启'
+                          : '未开启'}
+                </Badge>
+                <button
+                  type="button"
+                  className="switch"
+                  role="switch"
+                  aria-label="开机静默启动"
+                  aria-checked={Boolean(autoLaunch?.enabled)}
+                  disabled={!bridge || !autoLaunch?.supported || autoLaunchBusy}
+                  onClick={() => void toggleAutoLaunch()}
+                >
+                  <span />
+                </button>
+              </div>
+            </div>
           </div>
           <div className="setting-block">
             <div className="setting-row">

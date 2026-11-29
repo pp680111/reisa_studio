@@ -18,5 +18,6 @@ await build({
   external: ['electron'],
   outfile: 'dist-electron/preload.cjs',
 });
-// 窗口/任务栏图标随 main.cjs 落盘，开发与打包后均从 __dirname 读取
+// 窗口/任务栏/托盘图标随 main.cjs 落盘，开发与打包后均从 __dirname 读取
 await copyFile('assets/icon.png', 'dist-electron/icon.png');
+await copyFile('resources/icon.ico', 'dist-electron/icon.ico');

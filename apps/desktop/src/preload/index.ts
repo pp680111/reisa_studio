@@ -59,6 +59,9 @@ const api = {
     pickDataDirectory: () => ipcRenderer.invoke('reisa/settings/pickDataDirectory'),
     migrateDataDirectory: (target: string) =>
       ipcRenderer.invoke('reisa/settings/migrateDataDirectory', target),
+    getAutoLaunch: () => ipcRenderer.invoke('reisa/settings/getAutoLaunch'),
+    setAutoLaunch: (enabled: boolean) =>
+      ipcRenderer.invoke('reisa/settings/setAutoLaunch', enabled),
   },
   // 角色管理（会话级 prompt 方案）：新建会话时选定，创建后不可切换
   roles: {
