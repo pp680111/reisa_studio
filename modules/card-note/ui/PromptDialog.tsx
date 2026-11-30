@@ -63,7 +63,7 @@ export function PromptDialog({
           <input
             value={value}
             placeholder={placeholder}
-            autoFocus
+            data-autofocus
             onChange={(event) => setValue(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter') void submit();

@@ -259,8 +259,19 @@ export function Dialog({
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
-    else if (!open && dialog.open) dialog.close();
+    if (open && !dialog.open) {
+      dialog.showModal();
+      // showModal 的原生聚焦流程只认 autofocus 属性；调用方写的 React autoFocus
+      // 只在元素挂载时生效，而对话框常驻挂载、打开时才 showModal，属性不会写出，
+      // 焦点会残留在打开前的触发元素（甚至 header 关闭按钮）上。打开后显式把
+      // 焦点移入对话框：优先 data-autofocus 标记的控件，其次首个输入控件。
+      const target =
+        dialog.querySelector<HTMLElement>('[data-autofocus]') ??
+        dialog.querySelector<HTMLElement>('input, textarea, select');
+      target?.focus();
+    } else if (!open && dialog.open) {
+      dialog.close();
+    }
   }, [open]);
   return (
     <dialog

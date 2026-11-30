@@ -69,7 +69,7 @@ export function CategorySelectDialog({
             aria-label="搜索分类"
             value={searchKey}
             placeholder="搜索分类…"
-            autoFocus
+            data-autofocus
             onChange={(event) => setSearchKey(event.target.value)}
           />
         </div>

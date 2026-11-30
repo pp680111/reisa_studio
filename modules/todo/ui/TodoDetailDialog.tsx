@@ -129,7 +129,7 @@ export function TodoDetailDialog({
                 <input
                   value={title}
                   placeholder="要做什么？"
-                  autoFocus
+                  data-autofocus
                   required
                   disabled={saving}
                   onChange={(event) => setTitle(event.target.value)}

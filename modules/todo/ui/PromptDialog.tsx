@@ -57,7 +57,7 @@ export function PromptDialog({
           <input
             value={value}
             placeholder={placeholder}
-            autoFocus
+            data-autofocus
             required
             disabled={saving}
             onChange={(event) => setValue(event.target.value)}

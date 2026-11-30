@@ -54,7 +54,7 @@ export function QuickSwitcher({
         <div className="search-field">
           <Icon name="search" />
           <input
-            autoFocus
+            data-autofocus
             aria-label="搜索工作空间模块"
             role="combobox"
             aria-expanded="true"
