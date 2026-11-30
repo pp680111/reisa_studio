@@ -103,6 +103,13 @@ export interface ReisaMigrationStats {
   bytes: number;
 }
 
+/** 开机静默自启状态（以操作系统实际登录项为准；未打包态 supported 为 false）。 */
+export interface ReisaAutoLaunchStatus {
+  supported: boolean;
+  enabled: boolean;
+  reason?: string;
+}
+
 export interface ReisaAttachmentInput {
   name: string;
   mediaType?: string;
@@ -185,6 +192,10 @@ export interface ReisaBridge {
     pickDataDirectory(): Promise<string | null>;
     /** 迁移数据到目标目录（须为空目录）：停运运行层 → 复制校验 → 写指针；完成后需重启。 */
     migrateDataDirectory(target: string): Promise<ReisaMigrationStats>;
+    /** 查询当前开机静默自启状态（以系统实际注册状态为准）。 */
+    getAutoLaunch(): Promise<ReisaAutoLaunchStatus>;
+    /** 开启或关闭开机静默自启；返回更新后的状态。 */
+    setAutoLaunch(enabled: boolean): Promise<ReisaAutoLaunchStatus>;
   };
   roles: {
     list(): Promise<ReisaRole[]>;

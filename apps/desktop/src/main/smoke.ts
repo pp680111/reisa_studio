@@ -68,9 +68,16 @@ export async function runSmoke(): Promise<void> {
       'testConnection',
       'getPrompt',
       'setPrompt',
+      'getAutoLaunch',
+      'setAutoLaunch',
     ]) {
       assert.ok(state.settingsKeys.includes(key), `设置通道缺少 ${key}`);
     }
+    const autoLaunch = (await window.webContents.executeJavaScript(
+      'window.reisa.settings.getAutoLaunch()',
+    )) as { supported: boolean; enabled: boolean };
+    assert.equal(typeof autoLaunch.supported, 'boolean', '开机自启状态应包含 supported 布尔字段');
+    assert.equal(typeof autoLaunch.enabled, 'boolean', '开机自启状态应包含 enabled 布尔字段');
     assert.equal(state.nodeAvailable, 'undefined');
     assert.equal(state.overflow, false);
 

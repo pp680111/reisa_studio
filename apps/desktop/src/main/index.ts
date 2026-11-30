@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeImage } from 'electron';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { testModelConnection } from '@reisa/agent-adapter';
 import {
@@ -10,6 +11,13 @@ import {
   writeDataRootPointer,
 } from '../composition/data-directory.ts';
 import { createAppRuntime, getModulePageService, type AppRuntime } from '../composition/runtime.ts';
+import {
+  AUTOSTART_HIDDEN_ARG,
+  getAutoLaunchStatus,
+  isStartedHidden,
+  setAutoLaunch,
+  type AutoLaunchHost,
+} from './auto-launch.ts';
 import { nextEnabledModules } from './enabled-modules.ts';
 import { ConversationManager, type IncomingAttachment } from './conversation-manager.ts';
 import {
@@ -20,6 +28,7 @@ import {
 import { DEFAULT_ROLE_SEEDS } from './roles/seed.ts';
 import { resolveConversationSystemPrompt } from './roles/resolution.ts';
 import { runSmoke } from './smoke.ts';
+import { createAppTray, type AppTrayHandle } from './tray.ts';
 
 interface WindowBounds {
   readonly x?: number;
@@ -29,68 +38,158 @@ interface WindowBounds {
   readonly maximized?: boolean;
 }
 
-async function createWindow() {
-  let bounds: WindowBounds = { width: 1440, height: 940 };
-  try {
-    const saved = (await (
-      await getRuntime()
-    ).runtime.config.get<WindowBounds>('window.bounds')) ?? {
-      width: 1440,
-      height: 940,
-    };
-    if (
-      Number.isFinite(saved.width) &&
-      Number.isFinite(saved.height) &&
-      saved.width >= 480 &&
-      saved.height >= 540
-    ) {
-      bounds = saved;
-    }
-  } catch {
-    // 状态读取失败时用默认尺寸
-  }
-  // 窗口/任务栏图标：开发与打包后路径一致，均取 main.cjs 同级的 icon.png
-  // （由 scripts/build-electron.mjs 从 apps/desktop/assets/icon.png 拷贝而来）
-  const icon = nativeImage.createFromPath(join(__dirname, 'icon.png'));
-  const window = new BrowserWindow({
-    ...(bounds.maximized ? { width: 1440, height: 940 } : bounds),
-    minWidth: 480,
-    minHeight: 540,
-    title: 'Reisa Studio',
-    backgroundColor: '#f8f8fb',
-    autoHideMenuBar: true,
-    ...(icon.isEmpty() ? {} : { icon }),
-    webPreferences: {
-      preload: join(__dirname, 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
-  });
-  if (bounds.maximized) window.maximize();
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  window.webContents.on('will-navigate', (event) => event.preventDefault());
-  // 关闭时记忆窗口状态（宿主配置）；失败不影响关闭
-  window.on('close', () => {
-    const current = window.getBounds();
-    void (async () => {
-      try {
-        const { runtime } = await getRuntime();
-        await runtime.config.set('window.bounds', {
-          x: current.x,
-          y: current.y,
-          width: current.width,
-          height: current.height,
-          maximized: window.isMaximized(),
-        } satisfies WindowBounds);
-      } catch {
-        /* optional preference */
+const DEFAULT_WINDOW_BOUNDS: WindowBounds = { width: 1440, height: 940 };
+
+let mainWindow: BrowserWindow | null = null;
+let mainWindowPromise: Promise<BrowserWindow> | null = null;
+let appTray: AppTrayHandle | null = null;
+let pendingMaximize = false;
+let lastNormalBounds: WindowBounds | undefined;
+let lastMaximized = false;
+
+function createAutoLaunchHost(): AutoLaunchHost {
+  return {
+    platform: process.platform,
+    isPackaged: app.isPackaged,
+    execPath: process.execPath,
+    env: process.env,
+    argv: process.argv,
+    homeDir: homedir(),
+    getLoginItemSettings: (options) => app.getLoginItemSettings(options),
+    setLoginItemSettings: (settings) => app.setLoginItemSettings(settings),
+  };
+}
+
+async function createWindow(options: { readonly show: boolean }): Promise<BrowserWindow> {
+  if (mainWindow && !mainWindow.isDestroyed()) return mainWindow;
+  if (mainWindowPromise) return mainWindowPromise;
+  mainWindowPromise = (async () => {
+    let bounds: WindowBounds = DEFAULT_WINDOW_BOUNDS;
+    try {
+      const saved =
+        (await (await getRuntime()).runtime.config.get<WindowBounds>('window.bounds')) ??
+        DEFAULT_WINDOW_BOUNDS;
+      if (
+        Number.isFinite(saved.width) &&
+        Number.isFinite(saved.height) &&
+        saved.width >= 480 &&
+        saved.height >= 540
+      ) {
+        bounds = saved;
       }
-    })();
-  });
-  const devUrl = process.env.REISA_DEV_URL;
-  if (!app.isPackaged && devUrl === 'http://127.0.0.1:5173') void window.loadURL(devUrl);
-  else void window.loadFile(join(__dirname, '../dist/index.html'));
+    } catch {
+      // 状态读取失败时用默认尺寸
+    }
+    lastMaximized = Boolean(bounds.maximized);
+    lastNormalBounds = bounds.maximized
+      ? DEFAULT_WINDOW_BOUNDS
+      : {
+          ...(bounds.x !== undefined ? { x: bounds.x } : {}),
+          ...(bounds.y !== undefined ? { y: bounds.y } : {}),
+          width: bounds.width,
+          height: bounds.height,
+        };
+    // 窗口/任务栏图标：开发与打包后路径一致，均取 main.cjs 同级的 icon.png
+    // （由 scripts/build-electron.mjs 从 apps/desktop/assets/icon.png 拷贝而来）
+    const icon = nativeImage.createFromPath(join(__dirname, 'icon.png'));
+    const window = new BrowserWindow({
+      ...(bounds.maximized ? DEFAULT_WINDOW_BOUNDS : bounds),
+      minWidth: 480,
+      minHeight: 540,
+      show: options.show,
+      skipTaskbar: !options.show,
+      title: 'Reisa Studio',
+      backgroundColor: '#f8f8fb',
+      autoHideMenuBar: true,
+      ...(icon.isEmpty() ? {} : { icon }),
+      webPreferences: {
+        preload: join(__dirname, 'preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    mainWindow = window;
+    if (options.show) {
+      if (bounds.maximized) window.maximize();
+    } else {
+      // 隐藏创建时直接调用 maximize() 在部分平台上会强制显窗，延后到首次唤起时再最大化
+      pendingMaximize = Boolean(bounds.maximized);
+    }
+    const captureNormalBounds = () => {
+      if (window.isDestroyed() || window.isMinimized() || !window.isVisible()) return;
+      lastMaximized = window.isMaximized();
+      if (!lastMaximized) {
+        const current = window.getBounds();
+        if (current.width >= 480 && current.height >= 540) {
+          lastNormalBounds = {
+            x: current.x,
+            y: current.y,
+            width: current.width,
+            height: current.height,
+          };
+        }
+      }
+    };
+    window.on('resize', captureNormalBounds);
+    window.on('move', captureNormalBounds);
+    window.on('maximize', () => {
+      lastMaximized = true;
+    });
+    window.on('unmaximize', captureNormalBounds);
+    window.on('minimize', () => {
+      if (!appTray || window.isDestroyed()) return;
+      // 点击最小化按钮时直接隐藏到系统托盘，不在任务栏保留图标
+      window.setSkipTaskbar(true);
+      window.hide();
+    });
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    window.webContents.on('will-navigate', (event) => event.preventDefault());
+    // 关闭时记忆窗口状态（宿主配置）；窗口隐藏/最小化期间沿用最后一次可见正常位置
+    window.on('close', () => {
+      captureNormalBounds();
+      const toPersist: WindowBounds = {
+        ...(lastNormalBounds ?? DEFAULT_WINDOW_BOUNDS),
+        maximized: lastMaximized,
+      };
+      void (async () => {
+        try {
+          const { runtime } = await getRuntime();
+          await runtime.config.set('window.bounds', toPersist);
+        } catch {
+          /* optional preference */
+        }
+      })();
+    });
+    window.on('closed', () => {
+      if (mainWindow === window) mainWindow = null;
+      mainWindowPromise = null;
+    });
+    const devUrl = process.env.REISA_DEV_URL;
+    if (!app.isPackaged && devUrl === 'http://127.0.0.1:5173') void window.loadURL(devUrl);
+    else void window.loadFile(join(__dirname, '../dist/index.html'));
+    return window;
+  })();
+  try {
+    return await mainWindowPromise;
+  } catch (error) {
+    mainWindowPromise = null;
+    throw error;
+  }
+}
+
+async function showMainWindow(): Promise<void> {
+  const window =
+    mainWindow && !mainWindow.isDestroyed() ? mainWindow : await createWindow({ show: false });
+  if (window.isDestroyed()) return;
+  if (window.isMinimized()) window.restore();
+  window.setSkipTaskbar(false);
+  if (!window.isVisible()) window.show();
+  if (pendingMaximize || lastMaximized) {
+    pendingMaximize = false;
+    if (!window.isMaximized()) window.maximize();
+  }
+  window.focus();
 }
 
 interface RuntimeAssembly {
@@ -361,9 +460,22 @@ function registerIpc(): void {
       throw error;
     }
   });
-  // 应用重启（迁移完成后由 renderer 触发）：relaunch 按原参数拉起新实例，本进程立即退出
+  // 开机静默启动：读写系统登录项（Windows 注册表 / macOS 登录项 / Linux autostart）
+  ipcMain.handle('reisa/settings/getAutoLaunch', () => getAutoLaunchStatus(createAutoLaunchHost()));
+  ipcMain.handle('reisa/settings/setAutoLaunch', async (_event, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') {
+      throw new Error('开机自启参数无效');
+    }
+    return setAutoLaunch(createAutoLaunchHost(), enabled);
+  });
+
+  // 应用重启（迁移完成后由 renderer 触发）：剥离静默自启参数以显式打开窗口，清理托盘后退出
   ipcMain.handle('reisa/app/restart', () => {
-    app.relaunch();
+    appTray?.destroy();
+    appTray = null;
+    app.relaunch({
+      args: process.argv.slice(1).filter((arg) => arg !== AUTOSTART_HIDDEN_ARG),
+    });
     app.exit(0);
   });
 
@@ -451,17 +563,42 @@ function registerIpc(): void {
   );
 }
 
-void app.whenReady().then(() => {
-  registerIpc();
-  if (process.env.REISA_SMOKE === '1') {
-    void runSmoke();
-    return;
-  }
-  void createWindow();
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) void createWindow();
+const isSmokeMode = process.env.REISA_SMOKE === '1';
+const gotSingleInstanceLock = isSmokeMode ? true : app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    void showMainWindow();
   });
-});
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
-});
+  app.on('before-quit', () => {
+    appTray?.destroy();
+    appTray = null;
+  });
+  void app.whenReady().then(() => {
+    registerIpc();
+    if (isSmokeMode) {
+      void runSmoke();
+      return;
+    }
+    appTray = createAppTray({
+      baseDir: __dirname,
+      platform: process.platform,
+      onShowWindow: () => {
+        void showMainWindow();
+      },
+      onQuit: () => {
+        app.quit();
+      },
+    });
+    const startHidden = appTray !== null && isStartedHidden(createAutoLaunchHost());
+    void createWindow({ show: !startHidden });
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) void createWindow({ show: true });
+      else void showMainWindow();
+    });
+  });
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') app.quit();
+  });
+}
