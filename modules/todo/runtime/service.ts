@@ -76,9 +76,11 @@ export interface SaveTodoInput {
 
 export class TodoService {
   readonly #database: TodoDatabase;
+  readonly #onChanged: ((reason: string) => void) | undefined;
 
-  constructor(database: TodoDatabase) {
+  constructor(database: TodoDatabase, options: { onChanged?: (reason: string) => void } = {}) {
     this.#database = database;
+    this.#onChanged = options.onChanged;
   }
 
   // ---- 待办 ----
@@ -88,6 +90,7 @@ export class TodoService {
     pageSize?: unknown;
     searchKey?: unknown;
     status?: unknown;
+    excludeStatus?: unknown;
     categoryId?: unknown;
   }): TodoListJson {
     const filter: TodoFilter = {
@@ -96,6 +99,7 @@ export class TodoService {
           ? input.searchKey.trim()
           : null,
       status: normalizeStatus(input.status),
+      excludeStatus: normalizeStatus(input.excludeStatus),
       categoryId: normalizeCategoryId(input.categoryId),
     };
     const page = clampPage(input.page);
@@ -117,6 +121,7 @@ export class TodoService {
     const deadlineTime = validateDeadlineTime(input.deadlineTime);
     if (input.todoId === undefined || input.todoId === null || input.todoId === '') {
       const created = this.#database.insertTodo({ title, detail, categoryId, deadlineTime });
+      this.#onChanged?.('todo_saved');
       return { id: created.id };
     }
     const todoId = requireTodoId(input.todoId);
@@ -130,6 +135,7 @@ export class TodoService {
       categoryId,
       deadlineTime,
     });
+    this.#onChanged?.('todo_saved');
     return { id: todoId };
   }
 
@@ -140,6 +146,7 @@ export class TodoService {
     if (!this.#database.updateTodoStatus(todoId, statusKey)) {
       return null;
     }
+    this.#onChanged?.('todo_status_updated');
     return { id: todoId, status: statusKey, statusText: todoStateText(statusKey) };
   }
 
@@ -147,6 +154,7 @@ export class TodoService {
     if (!this.#database.deleteTodoById(requireTodoId(id))) {
       throw new DomainError('待办不存在或已被删除');
     }
+    this.#onChanged?.('todo_deleted');
     return { deleted: true };
   }
 
@@ -172,9 +180,11 @@ export class TodoService {
     const categoryId = input.categoryId;
     if (categoryId === undefined || categoryId === null || categoryId === '') {
       const created = this.#database.insertCategory(name);
+      this.#onChanged?.('category_saved');
       return { id: created.id };
     }
     const updated = this.#database.updateCategory(requireId(categoryId, '分类'), name);
+    this.#onChanged?.('category_saved');
     return { id: updated.id };
   }
 
@@ -182,6 +192,7 @@ export class TodoService {
     if (!this.#database.deleteCategoryById(requireId(id, '分类'))) {
       throw new DomainError('分类不存在或已被删除');
     }
+    this.#onChanged?.('category_deleted');
     return { deleted: true };
   }
 
@@ -215,6 +226,7 @@ export class TodoService {
       throw new DomainError('待办不存在或已被删除');
     }
     const created = this.#database.insertProgress(todoId, content);
+    this.#onChanged?.('progress_added');
     return { id: created.id };
   }
 
@@ -223,13 +235,16 @@ export class TodoService {
     if (typeof isFinished !== 'boolean') {
       throw new DomainError('完成标记类型错误');
     }
-    return { updated: this.#database.updateProgressFinished(progressId, isFinished) };
+    const updated = this.#database.updateProgressFinished(progressId, isFinished);
+    if (updated) this.#onChanged?.('progress_updated');
+    return { updated };
   }
 
   deleteProgress(id: unknown): DeletedResultJson {
     if (!this.#database.deleteProgressById(requireId(id, '进度'))) {
       throw new DomainError('进度不存在或已被删除');
     }
+    this.#onChanged?.('progress_deleted');
     return { deleted: true };
   }
 }

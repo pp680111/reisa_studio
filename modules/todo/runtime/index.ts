@@ -42,7 +42,9 @@ export class TodoRuntime implements RuntimeModule {
 
   async activate(context: ModuleContext): Promise<ModuleActivation> {
     const database = new TodoDatabase(join(context.storage.dataDir, 'todo.sqlite'));
-    const service = new TodoService(database);
+    const service = new TodoService(database, {
+      onChanged: (reason) => context.events.emit('changed', { reason }),
+    });
     this.#services = { database, service };
     return {
       tools: buildTodoTools(service),

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { JsonValue, MainAppNavigationTarget } from '@reisa/module-sdk';
 import { Badge, Button, Dialog, Icon, IconButton } from '@reisa/ui';
 import { modules } from '../../composition/modules';
 import {
@@ -71,8 +72,15 @@ export function AppShell() {
   // 角色：新建会话时选择，创建后不可切换（宿主 roles 通道）
   const [roles, setRoles] = useState<ReisaRole[]>([]);
   const [rolePickerOpen, setRolePickerOpen] = useState(false);
+  const [pendingModuleAction, setPendingModuleAction] = useState<{
+    moduleId: string;
+    nonce: number;
+    action: JsonValue;
+  } | null>(null);
   const togglePending = useRef(new Set<string>());
   const availableModules = navigationModules(modules, enabled, pinned);
+  const availableModuleIdsRef = useRef<readonly string[]>([]);
+  availableModuleIdsRef.current = availableModules.map((module) => module.id);
   const capabilityCount =
     liveCapabilities?.length ??
     modules
@@ -87,6 +95,33 @@ export function AppShell() {
       setModelLabel(connection?.modelId ?? '模型未配置');
     });
   }, [bridge]);
+
+  const applyExternalNavigation = useCallback(
+    (target: MainAppNavigationTarget | null | undefined, enabledModuleIds?: readonly string[]) => {
+      if (!target) return;
+      const nextRoute = target.route;
+      if (!nextRoute) return;
+      if (nextRoute === 'conversation' || nextRoute === 'modules' || nextRoute === 'settings') {
+        setRoute(nextRoute);
+        return;
+      }
+      const allowedIds = enabledModuleIds ?? availableModuleIdsRef.current;
+      if (!allowedIds.includes(nextRoute)) {
+        setNotice('模块不可用，请先在模块管理中启用。');
+        return;
+      }
+      setRoute(nextRoute);
+      setRecent((previous) => [nextRoute, ...previous.filter((id) => id !== nextRoute)]);
+      if (target.action !== undefined) {
+        setPendingModuleAction({
+          moduleId: nextRoute,
+          nonce: Date.now(),
+          action: target.action,
+        });
+      }
+    },
+    [setRecent],
+  );
 
   // 桌面运行时：加载会话列表（空则创建首个会话）与全量能力描述
   useEffect(() => {
@@ -114,11 +149,26 @@ export function AppShell() {
       setLiveCapabilities(await bridge.conversation.listCapabilities());
       setRoles(await bridge.roles.list());
       // 初始启用集合来自宿主状态（不再读 localStorage 副本）
-      setRuntimeStates(toRuntimeStates(await bridge.conversation.listModules()));
+      const states = toRuntimeStates(await bridge.conversation.listModules());
+      setRuntimeStates(states);
       setModuleStatesLoaded(true);
       refreshModelLabel();
+      const pendingNav = await bridge.app.consumePendingNavigation();
+      if (pendingNav) {
+        const currentEnabled = deriveEnabledModules(MODULE_IDS, states);
+        const currentNavIds = navigationModules(modules, currentEnabled, pinned).map(
+          (module) => module.id,
+        );
+        applyExternalNavigation(pendingNav, currentNavIds);
+      }
     })();
-  }, [bridge, refreshModelLabel]);
+  }, [applyExternalNavigation, bridge, pinned, refreshModelLabel]);
+  useEffect(() => {
+    if (!bridge) return;
+    return bridge.app.onNavigate((target) => {
+      applyExternalNavigation(target);
+    });
+  }, [applyExternalNavigation, bridge]);
   // 订阅宿主生命周期状态：activating/deactivating 过渡与 failed 原因实时可见
   useEffect(() => {
     if (!bridge) return;
@@ -144,15 +194,12 @@ export function AppShell() {
       }
     });
   }, [bridge]);
-  const subscribeModuleEvents = useCallback(
-    (listener: (event: ReisaModuleEvent) => void) => {
-      moduleEventListenersRef.current.add(listener);
-      return () => {
-        moduleEventListenersRef.current.delete(listener);
-      };
-    },
-    [],
-  );
+  const subscribeModuleEvents = useCallback((listener: (event: ReisaModuleEvent) => void) => {
+    moduleEventListenersRef.current.add(listener);
+    return () => {
+      moduleEventListenersRef.current.delete(listener);
+    };
+  }, []);
   const navigate = (nextRoute: string, conversationId?: string) => {
     if (
       nextRoute !== 'conversation' &&
@@ -228,9 +275,10 @@ export function AppShell() {
         theme === 'system' ? (media.matches ? 'dark' : 'light') : theme;
     };
     apply();
+    void bridge?.app.notifyThemeChanged(theme);
     media.addEventListener('change', apply);
     return () => media.removeEventListener('change', apply);
-  }, [theme]);
+  }, [bridge, theme]);
   useEffect(() => {
     const keydown = (e: KeyboardEvent) => {
       if (e.isComposing) return;
@@ -494,6 +542,16 @@ export function AppShell() {
                     notify={setNotice}
                     availableModuleIds={enabled}
                     subscribeModuleEvents={subscribeModuleEvents}
+                    pendingAction={
+                      pendingModuleAction?.moduleId === module.id
+                        ? pendingModuleAction.action
+                        : undefined
+                    }
+                    clearPendingAction={() => {
+                      setPendingModuleAction((current) =>
+                        current?.moduleId === module.id ? null : current,
+                      );
+                    }}
                   />
                 </div>
               )

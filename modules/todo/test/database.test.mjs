@@ -194,3 +194,19 @@ test('status 违反 CHECK 约束时拒绝写入（DDL CHECK status IN 0-3）', (
   assert.throws(() => db.updateTodoStatus(todo.id, 9), /CHECK constraint failed/);
   db.close();
 });
+
+test('excludeStatus 过滤支持排除已完成（浮窗待办视图）', () => {
+  const db = makeDb();
+  const a = db.insertTodo({ title: '未开始', detail: null, categoryId: null, deadlineTime: null });
+  const b = db.insertTodo({ title: '执行中', detail: null, categoryId: null, deadlineTime: null });
+  const c = db.insertTodo({ title: '已完成', detail: null, categoryId: null, deadlineTime: null });
+  db.updateTodoStatus(b.id, 1);
+  db.updateTodoStatus(c.id, 2);
+
+  const active = db.pageTodos(1, 20, { excludeStatus: 2 }).items;
+  assert.deepEqual(
+    active.map((t) => t.id),
+    [a.id, b.id],
+  );
+  db.close();
+});

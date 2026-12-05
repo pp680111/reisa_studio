@@ -1,6 +1,7 @@
 import type { ModuleContribution } from '@reisa/module-sdk';
 import { MODULE_ID, MODULE_VERSION, TODO_CAPABILITIES } from './contracts.ts';
 import { TodoPage } from './ui/TodoPage.tsx';
+import { TodoWidget } from './ui/TodoWidget.tsx';
 
 /**
  * 待办模块贡献（迁移设计文档 §10.1）：
@@ -22,4 +23,13 @@ export const todoManifest: ModuleContribution = {
     keywords: ['待办', '任务', '清单', '进度'],
     page: TodoPage,
   },
+  desktopWidgets: [
+    {
+      id: 'todo.list',
+      title: '待办',
+      icon: 'list',
+      order: 10,
+      component: TodoWidget,
+    },
+  ],
 };

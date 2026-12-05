@@ -2,8 +2,7 @@
  * 主进程受限桥的 renderer 侧类型与访问器（架构设计 §11）。
  * 桥仅存在于 Electron 环境；浏览器预览（pnpm dev）下为 undefined，页面退回本地演示模式。
  */
-import type { useEffect, useState } from 'react';
-import type { ModuleEventEnvelope } from '@reisa/module-sdk';
+import type { MainAppNavigationTarget, ModuleEventEnvelope } from '@reisa/module-sdk';
 
 export interface ReisaConversationSummary {
   id: string;
@@ -141,6 +140,14 @@ export interface ReisaModulePageResult<T> {
  */
 export type ReisaModuleEvent = ModuleEventEnvelope;
 
+export interface ReisaDesktopPetState {
+  enabled: boolean;
+  popoverVisible: boolean;
+  pinned: boolean;
+  alwaysOnTop: boolean;
+  badge: string | number | null;
+}
+
 export interface ReisaBridge {
   platform: string;
   conversation: {
@@ -213,9 +220,28 @@ export interface ReisaBridge {
     pickPath(mode: 'directory' | 'file', extensions?: string[]): Promise<string | null>;
     pickSavePath(suggestedName?: string, extensions?: string[]): Promise<string | null>;
   };
-  /** 应用级操作（受限）：目前仅数据迁移完成后的重启入口。 */
+  /** 应用级操作（受限）：重启、外部深链导航与多窗口主题同步。 */
   app: {
     restart(): Promise<void>;
+    consumePendingNavigation(): Promise<MainAppNavigationTarget | null>;
+    onNavigate(listener: (target: MainAppNavigationTarget) => void): () => void;
+    notifyThemeChanged(theme: 'system' | 'light' | 'dark'): Promise<void>;
+    onThemeChanged(listener: (theme: string) => void): () => void;
+  };
+  /** 桌面浮标（桌宠）与弹出浮窗控制通道。 */
+  desktopPet: {
+    getState(): Promise<ReisaDesktopPetState>;
+    setEnabled(enabled: boolean): Promise<ReisaDesktopPetState>;
+    togglePopover(force?: boolean): Promise<ReisaDesktopPetState>;
+    setPinned(pinned: boolean): Promise<ReisaDesktopPetState>;
+    setAlwaysOnTop(alwaysOnTop: boolean): Promise<ReisaDesktopPetState>;
+    setBadge(badge: string | number | null): Promise<ReisaDesktopPetState>;
+    openMainApp(target?: MainAppNavigationTarget): Promise<void>;
+    beginDrag(): Promise<void>;
+    dragMove(): Promise<void>;
+    endDrag(): Promise<void>;
+    showContextMenu(): Promise<void>;
+    onState(listener: (state: ReisaDesktopPetState) => void): () => void;
   };
   /** 模块数据变更事件订阅；返回退订函数。 */
   moduleEvents: {

@@ -7,6 +7,7 @@
 export interface TodoFilter {
   readonly searchKey?: string | null;
   readonly status?: number | null;
+  readonly excludeStatus?: number | null;
   readonly categoryId?: number | null;
 }
 
@@ -34,6 +35,10 @@ export function buildTodoWhere(filter: TodoFilter | undefined): WhereClause {
   if (typeof filter.status === 'number' && Number.isInteger(filter.status)) {
     conditions.push('todo.status = ?');
     params.push(filter.status);
+  }
+  if (typeof filter.excludeStatus === 'number' && Number.isInteger(filter.excludeStatus)) {
+    conditions.push('todo.status != ?');
+    params.push(filter.excludeStatus);
   }
   if (conditions.length === 0) {
     return { sql: '', params };

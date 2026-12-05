@@ -56,6 +56,8 @@ export function SettingsPage({
   const [migrationStats, setMigrationStats] = useState<ReisaMigrationStats | null>(null);
   const [autoLaunch, setAutoLaunch] = useState<ReisaAutoLaunchStatus | null>(null);
   const [autoLaunchBusy, setAutoLaunchBusy] = useState(false);
+  const [petEnabled, setPetEnabled] = useState<boolean | null>(null);
+  const [petBusy, setPetBusy] = useState(false);
 
   useEffect(() => {
     if (!bridge) return;
@@ -76,7 +78,14 @@ export function SettingsPage({
         .getAutoLaunch()
         .then(setAutoLaunch)
         .catch(() => setAutoLaunch(null));
+      await bridge.desktopPet
+        .getState()
+        .then((state) => setPetEnabled(state.enabled))
+        .catch(() => setPetEnabled(null));
     })();
+    return bridge.desktopPet.onState((state) => {
+      setPetEnabled(state.enabled);
+    });
   }, [bridge]);
 
   const saveConnection = async () => {
@@ -178,6 +187,21 @@ export function SettingsPage({
     }
   };
 
+  const toggleDesktopPet = async () => {
+    if (!bridge || petEnabled === null || petBusy) return;
+    const nextEnabled = !petEnabled;
+    setPetBusy(true);
+    try {
+      const updated = await bridge.desktopPet.setEnabled(nextEnabled);
+      setPetEnabled(updated.enabled);
+      notify(updated.enabled ? '已开启桌面浮标（桌宠模式）。' : '已隐藏桌面浮标。');
+    } catch (error) {
+      notify(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPetBusy(false);
+    }
+  };
+
   return (
     <div className="workspace-page settings-page">
       <PageHeading eyebrow="MAKE IT YOURS" title="按你的习惯，安放工作空间" />
@@ -274,6 +298,40 @@ export function SettingsPage({
                   aria-checked={Boolean(autoLaunch?.enabled)}
                   disabled={!bridge || !autoLaunch?.supported || autoLaunchBusy}
                   onClick={() => void toggleAutoLaunch()}
+                >
+                  <span />
+                </button>
+              </div>
+            </div>
+          </div>
+          <div className="setting-block">
+            <div className="setting-row">
+              <div>
+                <h3>桌面浮标（桌宠模式）</h3>
+                <p>
+                  {bridge
+                    ? '在桌面显示常驻悬浮图标：单击弹出轻览浮窗查看待办等模块微件，双击唤起主窗口。'
+                    : '桌面运行时接入后可控制桌面浮标的显示与隐藏。'}
+                </p>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <Badge tone={petEnabled ? 'success' : ''}>
+                  {!bridge
+                    ? '桌面端可用'
+                    : petEnabled === null
+                      ? '读取中'
+                      : petEnabled
+                        ? '已开启'
+                        : '已隐藏'}
+                </Badge>
+                <button
+                  type="button"
+                  className="switch"
+                  role="switch"
+                  aria-label="桌面浮标（桌宠模式）"
+                  aria-checked={Boolean(petEnabled)}
+                  disabled={!bridge || petEnabled === null || petBusy}
+                  onClick={() => void toggleDesktopPet()}
                 >
                   <span />
                 </button>

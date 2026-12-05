@@ -74,16 +74,23 @@ export function TasksView({
     [categoryId, searchKey, status],
   );
 
+  const filterKey = `${status ?? ''}|${categoryId ?? ''}|${searchKey}`;
+  const prevFilterRef = useRef(filterKey);
+
   useEffect(() => {
     pageRef.current = 1;
-    setTodos(null);
+    // 仅筛选条件变化时清空列表进入加载态；外部事件/弹窗刷新保留当前列表原地更新，避免闪烁。
+    if (prevFilterRef.current !== filterKey) {
+      prevFilterRef.current = filterKey;
+      setTodos(null);
+    }
     setHasMore(false);
     void loadPage(1);
     return () => {
       requestRef.current += 1;
       loadingRef.current = false;
     };
-  }, [loadPage, refreshToken]);
+  }, [filterKey, loadPage, refreshToken]);
 
   useEffect(() => {
     let cancelled = false;

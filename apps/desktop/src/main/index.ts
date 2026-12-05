@@ -18,6 +18,8 @@ import {
   setAutoLaunch,
   type AutoLaunchHost,
 } from './auto-launch.ts';
+import { DesktopPetController, type MainAppNavigationTarget } from './desktop-pet.ts';
+import type { Point } from './desktop-pet-geometry.ts';
 import { nextEnabledModules } from './enabled-modules.ts';
 import { ConversationManager, type IncomingAttachment } from './conversation-manager.ts';
 import {
@@ -42,10 +44,25 @@ const DEFAULT_WINDOW_BOUNDS: WindowBounds = { width: 1440, height: 940 };
 
 let mainWindow: BrowserWindow | null = null;
 let mainWindowPromise: Promise<BrowserWindow> | null = null;
+let mainWindowLoaded = false;
+let pendingNavigation: MainAppNavigationTarget | null = null;
 let appTray: AppTrayHandle | null = null;
+let desktopPet: DesktopPetController | null = null;
 let pendingMaximize = false;
 let lastNormalBounds: WindowBounds | undefined;
 let lastMaximized = false;
+
+function loadRendererView(window: BrowserWindow, view?: 'pet' | 'popover'): void {
+  const devUrl = process.env.REISA_DEV_URL;
+  if (!app.isPackaged && devUrl === 'http://127.0.0.1:5173') {
+    void window.loadURL(view ? `${devUrl}?view=${view}` : devUrl);
+  } else {
+    void window.loadFile(
+      join(__dirname, '../dist/index.html'),
+      view ? { query: { view } } : undefined,
+    );
+  }
+}
 
 function createAutoLaunchHost(): AutoLaunchHost {
   return {
@@ -161,13 +178,22 @@ async function createWindow(options: { readonly show: boolean }): Promise<Browse
         }
       })();
     });
-    window.on('closed', () => {
-      if (mainWindow === window) mainWindow = null;
-      mainWindowPromise = null;
+    window.webContents.on('did-finish-load', () => {
+      mainWindowLoaded = true;
     });
-    const devUrl = process.env.REISA_DEV_URL;
-    if (!app.isPackaged && devUrl === 'http://127.0.0.1:5173') void window.loadURL(devUrl);
-    else void window.loadFile(join(__dirname, '../dist/index.html'));
+    window.on('closed', () => {
+      if (mainWindow === window) {
+        mainWindow = null;
+        mainWindowLoaded = false;
+      }
+      mainWindowPromise = null;
+      // 非 macOS 下关闭主窗口保持既有退出语义，同步清理桌面浮标避免残留阻止退出
+      if (process.platform !== 'darwin') {
+        desktopPet?.destroy();
+        desktopPet = null;
+      }
+    });
+    loadRendererView(window);
     return window;
   })();
   try {
@@ -178,7 +204,7 @@ async function createWindow(options: { readonly show: boolean }): Promise<Browse
   }
 }
 
-async function showMainWindow(): Promise<void> {
+async function showMainWindow(target?: MainAppNavigationTarget): Promise<void> {
   const window =
     mainWindow && !mainWindow.isDestroyed() ? mainWindow : await createWindow({ show: false });
   if (window.isDestroyed()) return;
@@ -190,6 +216,14 @@ async function showMainWindow(): Promise<void> {
     if (!window.isMaximized()) window.maximize();
   }
   window.focus();
+  if (target !== undefined) {
+    if (mainWindowLoaded) {
+      pendingNavigation = null;
+      window.webContents.send('reisa/app/navigate', target);
+    } else {
+      pendingNavigation = target;
+    }
+  }
 }
 
 interface RuntimeAssembly {
@@ -263,6 +297,8 @@ function getRuntime(): Promise<RuntimeAssembly> {
 async function shutdownRuntime(): Promise<void> {
   if (runtimeShutdown !== 'open' || runtimePromise === undefined) return; // 运行层尚未装配：无库可关
   runtimeShutdown = 'migrating';
+  desktopPet?.destroy();
+  desktopPet = null;
   const { runtime, store } = await runtimePromise;
   for (const module of runtime.host.listModules()) {
     const state = runtime.host.getState(module.id);
@@ -471,12 +507,94 @@ function registerIpc(): void {
 
   // 应用重启（迁移完成后由 renderer 触发）：剥离静默自启参数以显式打开窗口，清理托盘后退出
   ipcMain.handle('reisa/app/restart', () => {
+    desktopPet?.destroy();
+    desktopPet = null;
     appTray?.destroy();
     appTray = null;
     app.relaunch({
       args: process.argv.slice(1).filter((arg) => arg !== AUTOSTART_HIDDEN_ARG),
     });
     app.exit(0);
+  });
+
+  ipcMain.handle('reisa/app/consumePendingNavigation', () => {
+    const next = pendingNavigation;
+    pendingNavigation = null;
+    return next;
+  });
+
+  ipcMain.handle('reisa/app/notifyThemeChanged', (_event, theme: unknown) => {
+    if (theme !== 'system' && theme !== 'light' && theme !== 'dark') return;
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) {
+        window.webContents.send('reisa/app/themeChanged', theme);
+      }
+    }
+  });
+
+  // 桌面浮标（桌宠）与弹出浮窗控制通道
+  const fallbackPetState = {
+    enabled: false,
+    popoverVisible: false,
+    pinned: false,
+    alwaysOnTop: false,
+    badge: null,
+  };
+  ipcMain.handle('reisa/pet/getState', async () => {
+    await desktopPet?.start();
+    return desktopPet?.getState() ?? fallbackPetState;
+  });
+  ipcMain.handle('reisa/pet/setEnabled', async (_event, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') throw new Error('桌面浮标开关参数无效');
+    if (!desktopPet) return fallbackPetState;
+    return desktopPet.setEnabled(enabled);
+  });
+  ipcMain.handle('reisa/pet/togglePopover', async (_event, force?: unknown) => {
+    if (!desktopPet) return fallbackPetState;
+    return desktopPet.togglePopover(typeof force === 'boolean' ? force : undefined);
+  });
+  ipcMain.handle('reisa/pet/setPinned', (_event, pinned: unknown) => {
+    if (typeof pinned !== 'boolean') throw new Error('钉住参数无效');
+    return desktopPet?.setPinned(pinned) ?? fallbackPetState;
+  });
+  ipcMain.handle('reisa/pet/setAlwaysOnTop', async (_event, alwaysOnTop: unknown) => {
+    if (typeof alwaysOnTop !== 'boolean') throw new Error('置顶参数无效');
+    if (!desktopPet) return fallbackPetState;
+    return desktopPet.setAlwaysOnTop(alwaysOnTop);
+  });
+  ipcMain.handle('reisa/pet/setBadge', (_event, badge: unknown) => {
+    const normalized = typeof badge === 'string' || typeof badge === 'number' ? badge : null;
+    return desktopPet?.setBadge(normalized) ?? fallbackPetState;
+  });
+  ipcMain.handle('reisa/pet/openMainApp', async (_event, target?: unknown) => {
+    const safeTarget =
+      target && typeof target === 'object' && !Array.isArray(target)
+        ? {
+            ...(typeof (target as Record<string, unknown>)['route'] === 'string'
+              ? { route: (target as Record<string, unknown>)['route'] as string }
+              : {}),
+            ...('action' in (target as Record<string, unknown>)
+              ? { action: (target as Record<string, unknown>)['action'] }
+              : {}),
+          }
+        : undefined;
+    if (desktopPet) {
+      await desktopPet.openMainApp(safeTarget);
+    } else {
+      await showMainWindow(safeTarget);
+    }
+  });
+  ipcMain.handle('reisa/pet/beginDrag', () => {
+    desktopPet?.beginDrag();
+  });
+  ipcMain.handle('reisa/pet/dragMove', () => {
+    desktopPet?.dragMove();
+  });
+  ipcMain.handle('reisa/pet/endDrag', () => {
+    desktopPet?.endDrag();
+  });
+  ipcMain.handle('reisa/pet/contextMenu', () => {
+    desktopPet?.showContextMenu();
   });
 
   // 模块页面服务（迁移设计文档 §8.1）：受限通道，仅允许调用已激活模块声明的页面操作；
@@ -572,6 +690,8 @@ if (!gotSingleInstanceLock) {
     void showMainWindow();
   });
   app.on('before-quit', () => {
+    desktopPet?.destroy();
+    desktopPet = null;
     appTray?.destroy();
     appTray = null;
   });
@@ -587,10 +707,57 @@ if (!gotSingleInstanceLock) {
       onShowWindow: () => {
         void showMainWindow();
       },
+      onTogglePet: () => {
+        if (!desktopPet) return;
+        void desktopPet.setEnabled(!desktopPet.getState().enabled);
+      },
       onQuit: () => {
         app.quit();
       },
     });
+    desktopPet = new DesktopPetController({
+      preloadPath: join(__dirname, 'preload.cjs'),
+      iconPath: join(__dirname, 'icon.png'),
+      loadView: (window, view) => loadRendererView(window, view),
+      getEnabled: async () => {
+        const stored = await (await getRuntime()).runtime.config.get<boolean>('desktopPet.enabled');
+        return stored ?? true;
+      },
+      setEnabled: async (enabled) => {
+        await (await getRuntime()).runtime.config.set('desktopPet.enabled', enabled);
+      },
+      getAlwaysOnTop: async () => {
+        const stored = await (
+          await getRuntime()
+        ).runtime.config.get<boolean>('desktopPet.alwaysOnTop');
+        return stored ?? true;
+      },
+      setAlwaysOnTop: async (alwaysOnTop) => {
+        await (await getRuntime()).runtime.config.set('desktopPet.alwaysOnTop', alwaysOnTop);
+      },
+      getSavedPosition: async () => {
+        const saved = await (await getRuntime()).runtime.config.get<Point>('desktopPet.position');
+        if (
+          saved &&
+          typeof saved.x === 'number' &&
+          Number.isFinite(saved.x) &&
+          typeof saved.y === 'number' &&
+          Number.isFinite(saved.y)
+        ) {
+          return saved;
+        }
+        return undefined;
+      },
+      savePosition: async (position) => {
+        await (await getRuntime()).runtime.config.set('desktopPet.position', position);
+      },
+      onOpenMainApp: (target) => showMainWindow(target),
+      onQuitApp: () => app.quit(),
+      onStateChange: (state) => {
+        appTray?.setPetEnabled(state.enabled);
+      },
+    });
+    void desktopPet.start();
     const startHidden = appTray !== null && isStartedHidden(createAutoLaunchHost());
     void createWindow({ show: !startHidden });
     app.on('activate', () => {

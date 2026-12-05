@@ -1,0 +1,272 @@
+/* 桌面浮标（桌宠）与弹出浮窗样式：严格透明画布隔离，仅在 windowMode=pet/popover 时生效。 */
+:root[data-window-mode='pet'],
+:root[data-window-mode='pet'] body,
+:root[data-window-mode='pet'] #root,
+:root[data-window-mode='popover'],
+:root[data-window-mode='popover'] body,
+:root[data-window-mode='popover'] #root {
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+}
+
+.pet-stage {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px;
+}
+
+.pet-avatar {
+  width: 96px;
+  height: 96px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 2px 6px rgba(48, 33, 63, 0.2));
+  transition:
+    transform 0.16s ease,
+    filter 0.16s ease;
+}
+
+.pet-avatar:hover {
+  transform: translateY(-1px) scale(1.06);
+  filter: drop-shadow(0 0 8px rgba(154, 120, 196, 0.72))
+    drop-shadow(0 4px 10px rgba(48, 33, 63, 0.26));
+}
+
+.pet-avatar:active {
+  transform: scale(0.95);
+}
+
+.pet-avatar:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.pet-avatar.open {
+  transform: scale(1.04);
+  filter: drop-shadow(0 0 10px rgba(128, 97, 175, 0.85))
+    drop-shadow(0 3px 8px rgba(48, 33, 63, 0.24));
+}
+
+.pet-halo-wrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+.pet-halo-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform-origin: 50% 50%;
+  will-change: transform;
+  pointer-events: none;
+}
+
+/* 弹出浮窗卡片：预留 8px 外边距承接柔和圆角阴影 */
+.pet-popover-stage {
+  width: 100%;
+  height: 100%;
+  padding: 8px;
+}
+
+.pet-popover-card {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow:
+    0 10px 28px rgba(24, 18, 38, 0.16),
+    0 2px 8px rgba(24, 18, 38, 0.08);
+  overflow: hidden;
+  user-select: text;
+}
+
+:root[data-theme='dark'] .pet-popover-card {
+  box-shadow:
+    0 12px 30px rgba(0, 0, 0, 0.48),
+    0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+.pet-popover-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  padding: 6px 10px 6px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.pet-popover-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pet-popover-title-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.pet-popover-title strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pet-popover-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.pet-popover-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.pet-popover-tab {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.pet-popover-tab:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.pet-popover-tab.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.pet-popover-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-muted);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1;
+}
+
+.pet-popover-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pet-popover-actions .icon-button {
+  width: 28px;
+  height: 28px;
+  color: var(--muted);
+}
+
+.pet-popover-actions .icon-button svg {
+  width: 15px;
+  height: 15px;
+}
+
+.pet-popover-actions .icon-button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.pet-popover-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.pet-widget-slot {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.pet-popover-loading {
+  margin: 0;
+  padding: 36px 16px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.pet-popover-notice {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 54px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.14);
+  font-size: 12px;
+  z-index: 20;
+}
+
+.pet-popover-notice .icon-button {
+  width: 22px;
+  height: 22px;
+}
+
+.pet-popover-notice .icon-button svg {
+  width: 13px;
+  height: 13px;
+}

@@ -91,9 +91,61 @@ const api = {
     pickSavePath: (suggestedName?: string, extensions?: string[]) =>
       ipcRenderer.invoke('reisa/module/pickSavePath', { suggestedName, extensions }),
   },
-  // 应用级操作（受限）：目前仅数据迁移完成后的重启入口
+  // 应用级操作（受限）：重启、外部深链导航与多窗口主题同步
   app: {
     restart: () => ipcRenderer.invoke('reisa/app/restart'),
+    consumePendingNavigation: () => ipcRenderer.invoke('reisa/app/consumePendingNavigation'),
+    onNavigate: (listener: (target: { route?: string; action?: unknown }) => void) => {
+      const handler = (_event: unknown, target: { route?: string; action?: unknown }) =>
+        listener(target);
+      ipcRenderer.on('reisa/app/navigate', handler as never);
+      return () => ipcRenderer.removeListener('reisa/app/navigate', handler as never);
+    },
+    notifyThemeChanged: (theme: string) =>
+      ipcRenderer.invoke('reisa/app/notifyThemeChanged', theme),
+    onThemeChanged: (listener: (theme: string) => void) => {
+      const handler = (_event: unknown, theme: string) => listener(theme);
+      ipcRenderer.on('reisa/app/themeChanged', handler as never);
+      return () => ipcRenderer.removeListener('reisa/app/themeChanged', handler as never);
+    },
+  },
+  // 桌面浮标（桌宠）与弹出浮窗受限通道
+  desktopPet: {
+    getState: () => ipcRenderer.invoke('reisa/pet/getState'),
+    setEnabled: (enabled: boolean) => ipcRenderer.invoke('reisa/pet/setEnabled', enabled),
+    togglePopover: (force?: boolean) => ipcRenderer.invoke('reisa/pet/togglePopover', force),
+    setPinned: (pinned: boolean) => ipcRenderer.invoke('reisa/pet/setPinned', pinned),
+    setAlwaysOnTop: (alwaysOnTop: boolean) =>
+      ipcRenderer.invoke('reisa/pet/setAlwaysOnTop', alwaysOnTop),
+    setBadge: (badge: string | number | null) => ipcRenderer.invoke('reisa/pet/setBadge', badge),
+    openMainApp: (target?: { route?: string; action?: unknown }) =>
+      ipcRenderer.invoke('reisa/pet/openMainApp', target),
+    beginDrag: () => ipcRenderer.invoke('reisa/pet/beginDrag'),
+    dragMove: () => ipcRenderer.invoke('reisa/pet/dragMove'),
+    endDrag: () => ipcRenderer.invoke('reisa/pet/endDrag'),
+    showContextMenu: () => ipcRenderer.invoke('reisa/pet/contextMenu'),
+    onState: (
+      listener: (state: {
+        enabled: boolean;
+        popoverVisible: boolean;
+        pinned: boolean;
+        alwaysOnTop: boolean;
+        badge: string | number | null;
+      }) => void,
+    ) => {
+      const handler = (
+        _event: unknown,
+        state: {
+          enabled: boolean;
+          popoverVisible: boolean;
+          pinned: boolean;
+          alwaysOnTop: boolean;
+          badge: string | number | null;
+        },
+      ) => listener(state);
+      ipcRenderer.on('reisa/pet/state', handler as never);
+      return () => ipcRenderer.removeListener('reisa/pet/state', handler as never);
+    },
   },
   // 模块数据变更事件（模块 runtime emit → 宿主推送，架构设计 §10）：
   // 页面据此即时刷新页面外变更（如卡片笔记同步完成）。

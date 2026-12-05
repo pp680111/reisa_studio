@@ -74,6 +74,7 @@ export interface TodoListInput {
   pageSize?: number;
   searchKey?: string | null;
   status?: number | null;
+  excludeStatus?: number | null;
   categoryId?: number | null;
 }
 

@@ -162,3 +162,43 @@ test('停用后拒绝调用；重新激活数据保留（宿主停用不删业�
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('变更事件（context.events）与 excludeStatus 过滤：页面写入与能力改状态均推送事件', async () => {
+  const { host, pageService, cleanup } = await makeHost();
+  const received = [];
+  const unsubscribe = host.onModuleEvent((event) => {
+    received.push(event);
+  });
+  try {
+    const saved = await pageService('save_todo', { title: '未完成任务' });
+    const done = await pageService('save_todo', { title: '将完成任务' });
+    await pageService('update_todo_status', { id: done.id, status: 2 });
+
+    const pending = await pageService('list_todos', { excludeStatus: 2 });
+    assert.deepEqual(
+      pending.items.map((item) => item.id),
+      [saved.id],
+    );
+
+    const toolResult = await host.invoke(
+      'todo/update_todo_status',
+      { id: saved.id, status: 1 },
+      { invocationId: 'inv-event', signal: new AbortController().signal },
+    );
+    assert.equal(toolResult.status, 'success');
+
+    assert.equal(received.length, 4);
+    assert.deepEqual(
+      received.map((event) => ({ moduleId: event.moduleId, type: event.type })),
+      [
+        { moduleId: 'todo', type: 'changed' },
+        { moduleId: 'todo', type: 'changed' },
+        { moduleId: 'todo', type: 'changed' },
+        { moduleId: 'todo', type: 'changed' },
+      ],
+    );
+  } finally {
+    unsubscribe();
+    await cleanup();
+  }
+});

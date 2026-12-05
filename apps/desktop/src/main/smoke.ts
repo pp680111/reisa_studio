@@ -45,13 +45,33 @@ export async function runSmoke(): Promise<void> {
     await waitFor("!!document.querySelector('.composer textarea')");
 
     const state = await window.webContents.executeJavaScript(
-      '({title:document.title,blankWelcome:document.querySelector(".conversation-scroll")?.childElementCount === 0,bridgeKeys:Object.keys(window.reisa||{}),conversationKeys:Object.keys(window.reisa?.conversation||{}),settingsKeys:Object.keys(window.reisa?.settings||{}),nodeAvailable:typeof window.require,overflow:document.documentElement.scrollWidth>innerWidth})',
+      '({title:document.title,blankWelcome:document.querySelector(".conversation-scroll")?.childElementCount === 0,bridgeKeys:Object.keys(window.reisa||{}),conversationKeys:Object.keys(window.reisa?.conversation||{}),settingsKeys:Object.keys(window.reisa?.settings||{}),appKeys:Object.keys(window.reisa?.app||{}),petKeys:Object.keys(window.reisa?.desktopPet||{}),nodeAvailable:typeof window.require,overflow:document.documentElement.scrollWidth>innerWidth})',
     );
     assert.match(state.title, /Reisa Studio/);
     assert.equal(state.blankWelcome, true, '新会话输入框上方应保留空白');
     assert.ok(state.bridgeKeys.includes('platform'), '桥应暴露平台信息');
     assert.ok(state.bridgeKeys.includes('conversation'), '桥应暴露受限会话通道');
     assert.ok(state.bridgeKeys.includes('settings'), '桥应暴露受限设置通道');
+    assert.ok(state.bridgeKeys.includes('desktopPet'), '桥应暴露桌面浮标通道');
+    for (const key of ['restart', 'consumePendingNavigation', 'onNavigate', 'notifyThemeChanged']) {
+      assert.ok(state.appKeys.includes(key), `应用通道缺少 ${key}`);
+    }
+    for (const key of [
+      'getState',
+      'setEnabled',
+      'togglePopover',
+      'setPinned',
+      'setAlwaysOnTop',
+      'setBadge',
+      'openMainApp',
+      'beginDrag',
+      'dragMove',
+      'endDrag',
+      'showContextMenu',
+      'onState',
+    ]) {
+      assert.ok(state.petKeys.includes(key), `桌面浮标通道缺少 ${key}`);
+    }
     for (const key of [
       'listConversations',
       'createConversation',
@@ -145,6 +165,102 @@ export async function runSmoke(): Promise<void> {
     )) as { ok: boolean; value?: { books: number; notes: number; tags: number } };
     assert.equal(cardNoteStats.ok, true, '卡片笔记页面服务应可用');
     assert.deepEqual(cardNoteStats.value, { books: 0, notes: 0, tags: 0 });
+
+    // 桌面浮标（?view=pet）与弹出浮窗（?view=popover）实装验证：无报错、待办微件可加载/速记/改状态
+    const petWin = new BrowserWindow({
+      show: false,
+      width: 116,
+      height: 116,
+      frame: false,
+      transparent: true,
+      webPreferences: {
+        preload: join(__dirname, 'preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    petWin.webContents.on('console-message', (_event, level, message) => {
+      if (level === 3) errors.push(`pet: ${message}`);
+    });
+    await petWin.loadFile(join(__dirname, '../dist/index.html'), { query: { view: 'pet' } });
+    const waitIn = async (
+      targetWin: BrowserWindow,
+      expression: string,
+      timeoutMs = 8000,
+    ): Promise<true> => {
+      const start = Date.now();
+      for (;;) {
+        const ready = (await targetWin.webContents
+          .executeJavaScript(expression)
+          .catch(() => false)) as boolean;
+        if (ready) return true;
+        if (Date.now() - start > timeoutMs) throw new Error(`冒烟等待超时：${expression}`);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    };
+    await waitIn(petWin, "!!document.querySelector('.pet-avatar')");
+
+    // 验证悬停特效：外层五角星顺时针旋转（> 0），内层五角星逆时针旋转（< 0）
+    await petWin.webContents.executeJavaScript(`
+      document.querySelector('.pet-avatar')?.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }));
+    `);
+    await waitIn(
+      petWin,
+      `(() => {
+        const outer = document.querySelector('.pet-halo-outer')?.style.transform ?? '';
+        const inner = document.querySelector('.pet-halo-inner')?.style.transform ?? '';
+        const om = /rotate\\(([\\d.-]+)deg\\)/.exec(outer);
+        const im = /rotate\\(([\\d.-]+)deg\\)/.exec(inner);
+        return Boolean(om && im && parseFloat(om[1]) > 0 && parseFloat(im[1]) < 0);
+      })()`,
+    );
+    await petWin.webContents.executeJavaScript(`
+      document.querySelector('.pet-avatar')?.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }));
+    `);
+
+    const popoverWin = new BrowserWindow({
+      show: false,
+      width: 384,
+      height: 484,
+      frame: false,
+      transparent: true,
+      webPreferences: {
+        preload: join(__dirname, 'preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    popoverWin.webContents.on('console-message', (_event, level, message) => {
+      if (level === 3) errors.push(`popover: ${message}`);
+    });
+    await popoverWin.loadFile(join(__dirname, '../dist/index.html'), {
+      query: { view: 'popover' },
+    });
+    await waitIn(popoverWin, "!!document.querySelector('.todo-widget-composer input')");
+
+    // 在浮窗中模拟快速记一条待办并验证列表渲染
+    await popoverWin.webContents.executeJavaScript(`
+      (() => {
+        const input = document.querySelector('.todo-widget-composer input');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(input, '浮窗冒烟待办');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('.todo-widget-composer')?.requestSubmit();
+      })()
+    `);
+    await waitIn(
+      popoverWin,
+      "document.querySelector('.todo-widget-title')?.textContent === '浮窗冒烟待办'",
+    );
+    const popoverOverflow = await popoverWin.webContents.executeJavaScript(
+      'document.documentElement.scrollWidth > innerWidth',
+    );
+    assert.equal(popoverOverflow, false, '浮窗不应有横向溢出');
+
+    petWin.destroy();
+    popoverWin.destroy();
 
     assert.deepEqual(errors, [], `渲染进程不应有 error 级 console 消息：${JSON.stringify(errors)}`);
     console.log(
