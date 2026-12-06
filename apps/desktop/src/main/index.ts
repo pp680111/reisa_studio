@@ -208,12 +208,15 @@ async function showMainWindow(target?: MainAppNavigationTarget): Promise<void> {
   const window =
     mainWindow && !mainWindow.isDestroyed() ? mainWindow : await createWindow({ show: false });
   if (window.isDestroyed()) return;
-  if (window.isMinimized()) window.restore();
+  const shouldMaximize = pendingMaximize || lastMaximized;
+  pendingMaximize = false;
   window.setSkipTaskbar(false);
-  if (!window.isVisible()) window.show();
-  if (pendingMaximize || lastMaximized) {
-    pendingMaximize = false;
-    if (!window.isMaximized()) window.maximize();
+  if (window.isMinimized()) window.restore();
+  // Windows 上 restore() 会把已隐藏窗口的原生可见性设为 true，若按 !isVisible() 跳过 show()，
+  // Chromium WebContents 会停留在 hidden 态导致界面冻结无法交互。
+  window.show();
+  if (shouldMaximize && !window.isMaximized()) {
+    window.maximize();
   }
   window.focus();
   if (target !== undefined) {
