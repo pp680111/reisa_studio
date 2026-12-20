@@ -9,7 +9,6 @@ import {
   getNoteTags,
   listNotes,
   listSections,
-  moveNoteToSection,
   pickSavePath,
   previewExport,
   reorderSections,
@@ -270,18 +269,6 @@ export function BookDetailView({
     }
   };
 
-  const handleQuickMove = async (noteId: string, nextSectionId: string | null) => {
-    try {
-      await moveNoteToSection(noteId, nextSectionId);
-      await refresh();
-      const targetName =
-        nextSectionId === null ? null : (sectionById.get(nextSectionId)?.name ?? null);
-      notify(targetName === null ? '已移至「未分类」' : `已移至「${targetName}」`);
-    } catch (error) {
-      notify(errorMessage(error));
-    }
-  };
-
   const presetSectionForNew =
     activeSection !== 'all' && activeSection !== 'uncategorized' ? activeSection : null;
   const activeSectionName =
@@ -503,11 +490,9 @@ export function BookDetailView({
                   renderNotesCollection({
                     items: group.items,
                     viewMode,
-                    sections,
                     sectionById,
                     showSectionBadge: false,
                     onOpenEditor,
-                    onQuickMove: (noteId, nextId) => void handleQuickMove(noteId, nextId),
                   })}
               </section>
             );
@@ -521,11 +506,9 @@ export function BookDetailView({
         renderNotesCollection({
           items: filteredSortedRows,
           viewMode,
-          sections,
           sectionById,
           showSectionBadge: showFlatSectionBadge,
           onOpenEditor,
-          onQuickMove: (noteId, nextId) => void handleQuickMove(noteId, nextId),
         })}
 
       <Dialog open={exportOpen} onClose={() => setExportOpen(false)} title="导出笔记本">
@@ -585,47 +568,34 @@ export function BookDetailView({
 function renderNotesCollection({
   items,
   viewMode,
-  sections,
   sectionById,
   showSectionBadge,
   onOpenEditor,
-  onQuickMove,
 }: {
   items: NoteRow[];
   viewMode: '列表' | '网格';
-  sections: SectionJson[];
   sectionById: Map<string, SectionJson>;
   showSectionBadge: boolean;
   onOpenEditor: (noteId: string | null) => void;
-  onQuickMove: (noteId: string, sectionId: string | null) => void;
 }) {
   if (viewMode === '网格') {
     return (
       <div className="card-note-grid">
         {items.map(({ note, tags }) => (
-          <div
+          <button
             key={note.id}
-            className="card-note-grid-card card-note-interactive-card"
-            role="button"
-            tabIndex={0}
+            type="button"
+            className="card-note-grid-card"
             onClick={() => onOpenEditor(note.id)}
-            onKeyDown={(event) => {
-              if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
-                event.preventDefault();
-                onOpenEditor(note.id);
-              }
-            }}
           >
             <NoteSummary
               note={note}
               tags={tags}
-              sections={sections}
               sectionName={note.sectionId ? (sectionById.get(note.sectionId)?.name ?? null) : null}
               showSectionBadge={showSectionBadge}
               compact
-              onQuickMove={(nextId) => onQuickMove(note.id, nextId)}
             />
-          </div>
+          </button>
         ))}
       </div>
     );
@@ -635,50 +605,37 @@ function renderNotesCollection({
     <ul className="card-note-note-list">
       {items.map(({ note, tags }) => (
         <li key={note.id}>
-          <div
-            className="card-note-note-row card-note-interactive-card"
-            role="button"
-            tabIndex={0}
+          <button
+            type="button"
+            className="card-note-note-row"
             onClick={() => onOpenEditor(note.id)}
-            onKeyDown={(event) => {
-              if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
-                event.preventDefault();
-                onOpenEditor(note.id);
-              }
-            }}
           >
             <NoteSummary
               note={note}
               tags={tags}
-              sections={sections}
               sectionName={note.sectionId ? (sectionById.get(note.sectionId)?.name ?? null) : null}
               showSectionBadge={showSectionBadge}
-              onQuickMove={(nextId) => onQuickMove(note.id, nextId)}
             />
-          </div>
+          </button>
         </li>
       ))}
     </ul>
   );
 }
 
-/** 笔记摘要内容（列表行与网格卡片共用；FR-08/FR-09 要求的最小展示集 + 分类徽标与快捷移动）。 */
+/** 笔记摘要内容（列表行与网格卡片共用；FR-08/FR-09 要求的最小展示集 + 分类徽标）。 */
 function NoteSummary({
   note,
   tags,
-  sections,
   sectionName,
   showSectionBadge,
   compact = false,
-  onQuickMove,
 }: {
   note: NoteJson;
   tags: TagJson[];
-  sections: SectionJson[];
   sectionName: string | null;
   showSectionBadge: boolean;
   compact?: boolean;
-  onQuickMove: (sectionId: string | null) => void;
 }) {
   // v0.2：无摘录的纯笔记以正文为主体展示；有摘录时正文仍作附注。
   const bodyText = note.quote.trim() !== '' ? note.quote : (note.comment ?? '').trim();
@@ -708,26 +665,6 @@ function NoteSummary({
             {tag.name}
           </span>
         ))}
-        {sections.length > 0 && (
-          <select
-            className="card-note-quick-move"
-            aria-label="移动笔记至分类"
-            value={note.sectionId ?? ''}
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
-            onChange={(event) => {
-              event.stopPropagation();
-              onQuickMove(event.target.value === '' ? null : event.target.value);
-            }}
-          >
-            <option value="">移至：未分类</option>
-            {sections.map((section) => (
-              <option key={section.id} value={section.id}>
-                移至：{section.name}
-              </option>
-            ))}
-          </select>
-        )}
         <span className="card-note-row-meta">保存于 {formatTime(note.updatedAt)}</span>
       </div>
     </>

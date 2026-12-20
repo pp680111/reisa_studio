@@ -434,21 +434,32 @@ export function NoteEditorView({
 
           <div className="card-note-tags-block">
             <span className="card-note-tags-label">所属分类（可选）</span>
-            <select
-              className="card-note-section-select"
-              aria-label="所属分类"
-              value={sectionId ?? ''}
-              onChange={(event) =>
-                setSectionId(event.target.value === '' ? null : event.target.value)
-              }
-            >
-              <option value="">未分类</option>
-              {sections.map((section) => (
-                <option key={section.id} value={section.id}>
-                  {section.name}
-                </option>
-              ))}
-            </select>
+            <div className="card-note-tag-picker" role="radiogroup" aria-label="所属分类">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={sectionId === null}
+                className={sectionId === null ? 'card-note-chip active' : 'card-note-chip'}
+                onClick={() => setSectionId(null)}
+              >
+                未分类
+              </button>
+              {sections.map((section) => {
+                const selected = sectionId === section.id;
+                return (
+                  <button
+                    type="button"
+                    key={section.id}
+                    role="radio"
+                    aria-checked={selected}
+                    className={selected ? 'card-note-chip active' : 'card-note-chip'}
+                    onClick={() => setSectionId(selected ? null : section.id)}
+                  >
+                    {section.name}
+                  </button>
+                );
+              })}
+            </div>
             <button
               type="button"
               className="card-note-inline-link"

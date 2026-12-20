@@ -1581,51 +1581,6 @@
   color: var(--muted);
 }
 
-.card-note-quick-move {
-  width: auto;
-  min-height: 0;
-  padding: 2px 6px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background-color: var(--surface-secondary);
-  color: var(--muted);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.card-note-quick-move:hover,
-.card-note-quick-move:focus {
-  outline: none;
-  border-color: var(--accent);
-  color: var(--text);
-}
-
-.card-note-quick-move option {
-  background-color: var(--surface);
-  color: var(--text);
-}
-
-.card-note-section-select {
-  width: 100%;
-  padding: 7px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background-color: var(--surface);
-  color: var(--text);
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.card-note-section-select:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
-.card-note-section-select option {
-  background-color: var(--surface);
-  color: var(--text);
-}
-
 .card-note-inline-link {
   display: inline-flex;
   align-items: center;
@@ -1718,10 +1673,6 @@
   gap: 8px;
   padding-top: 10px;
   border-top: 1px solid var(--border);
-}
-
-.card-note-interactive-card {
-  user-select: text;
 }
 
 /* ---- M4：导出格式选择对话框 ---- */
