@@ -22,9 +22,15 @@ export const PAGE_ACTIONS = {
   createBook: 'create_book',
   updateBook: 'update_book',
   deleteBook: 'delete_book',
+  listSections: 'list_sections',
+  createSection: 'create_section',
+  updateSection: 'update_section',
+  deleteSection: 'delete_section',
+  reorderSections: 'reorder_sections',
   listNotes: 'list_notes',
   getNote: 'get_note',
   saveNote: 'save_note',
+  moveNoteToSection: 'move_note_to_section',
   deleteNote: 'delete_note',
   listAttachments: 'list_attachments',
   probeAttachment: 'probe_attachment',
@@ -69,6 +75,18 @@ export type BookJson = {
   title: string;
   /** 笔记本备注（v0.3 新增）：多行文本可空；trim 后为空返回 null。 */
   remark: string | null;
+  sectionCount: number;
+  noteCount: number;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type SectionJson = {
+  id: string;
+  bookId: string;
+  name: string;
+  normalizedName: string;
+  sortOrder: number;
   createdAt: number;
   updatedAt: number;
 };
@@ -76,6 +94,7 @@ export type BookJson = {
 export type NoteJson = {
   id: string;
   bookId: string;
+  sectionId: string | null;
   quote: string;
   comment: string | null;
   pageStart: number | null;

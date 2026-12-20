@@ -17,7 +17,7 @@ import {
   type SyncDocument,
   type SyncEntityTypeValue,
 } from './document.ts';
-import type { Attachment, CardNoteDatabase, Note, Tag } from '../database.ts';
+import type { Attachment, CardNoteDatabase, Note, Section, Tag } from '../database.ts';
 import { createHash } from 'node:crypto';
 
 /**
@@ -29,6 +29,7 @@ import { createHash } from 'node:crypto';
 
 const ENTITY_ORDER: readonly SyncEntityTypeValue[] = [
   'book',
+  'section',
   'note',
   'tag',
   'note-tag',
@@ -64,6 +65,23 @@ function bookDocument(
   };
 }
 
+function sectionDocument(section: Section, deviceId: string): SyncDocument {
+  return {
+    type: 'section',
+    id: section.id,
+    deleted: false,
+    createdAt: section.createdAt,
+    updatedAt: section.updatedAt,
+    updatedBy: deviceId,
+    fields: {
+      bookId: section.bookId,
+      name: section.name,
+      normalizedName: section.normalizedName,
+      sortOrder: section.sortOrder,
+    },
+  };
+}
+
 function noteDocument(note: Note, deviceId: string): SyncDocument {
   return {
     type: 'note',
@@ -75,6 +93,7 @@ function noteDocument(note: Note, deviceId: string): SyncDocument {
     fields: {
       contentRevision: note.contentRevision,
       bookId: note.bookId,
+      sectionId: note.sectionId,
       quote: note.quote,
       comment: note.comment,
       pageStart: note.pageStart,
@@ -189,6 +208,7 @@ export function exportSnapshot(
   ensureWorkspace(workspacePath);
   const documents: SyncDocument[] = [
     ...database.getAllBooks().map((book) => bookDocument(book, deviceId)),
+    ...database.getAllSections().map((section) => sectionDocument(section, deviceId)),
     ...database.getAllNotes().map((note) => noteDocument(note, deviceId)),
     ...database.listTags().map((tag) => tagDocument(tag, deviceId)),
     ...database.getAllNoteTags().map((relation) => noteTagDocument(relation, deviceId)),
@@ -242,6 +262,10 @@ function loadDocumentFor(
     case 'book': {
       const book = database.getBook(entityId);
       return book === null ? null : bookDocument(book, deviceId);
+    }
+    case 'section': {
+      const section = database.getSection(entityId);
+      return section === null ? null : sectionDocument(section, deviceId);
     }
     case 'note': {
       const note = database.getNote(entityId);
@@ -320,8 +344,9 @@ export function importDocuments(
   const documents = [...incoming];
   database.transaction(() => {
     const tagAliases = buildTagAliases(database, documents);
+    const sectionAliases = buildSectionAliases(database, documents);
     applyTombstones(database, documents, tagAliases);
-    applyUpserts(database, attachments, documents, tagAliases, workspacePath);
+    applyUpserts(database, attachments, documents, tagAliases, sectionAliases, workspacePath);
   });
   return { documentCount: documents.length };
 }
@@ -373,6 +398,85 @@ function buildTagAliases(
   return aliases;
 }
 
+function buildSectionAliases(
+  database: CardNoteDatabase,
+  documents: SyncDocument[],
+): Map<string, string> {
+  const deletedSectionIds = new Set(
+    documents.filter((d) => d.deleted && d.type === 'section').map((d) => d.id),
+  );
+  const existingByKey = new Map<string, string>();
+  for (const section of database.getAllSections()) {
+    if (!deletedSectionIds.has(section.id)) {
+      existingByKey.set(`${section.bookId}::${section.normalizedName}`, section.id);
+    }
+  }
+  const groups = new Map<string, SyncDocument[]>();
+  for (const document of documents) {
+    if (document.deleted || document.type !== 'section') continue;
+    const key = `${document.fields['bookId'] as string}::${document.fields['normalizedName'] as string}`;
+    const group = groups.get(key) ?? [];
+    group.push(document);
+    groups.set(key, group);
+  }
+  const aliases = new Map<string, string>();
+  for (const [key, group] of groups) {
+    const sorted = [...group].sort((a, b) => a.id.localeCompare(b.id));
+    const canonicalId = existingByKey.get(key) ?? sorted[0]?.id ?? '';
+    for (const document of sorted) {
+      aliases.set(document.id, canonicalId);
+    }
+  }
+  return aliases;
+}
+
+function mergeSections(
+  database: CardNoteDatabase,
+  documents: SyncDocument[],
+  sectionAliases: Map<string, string>,
+): void {
+  const groups = new Map<string, SyncDocument[]>();
+  for (const document of documents) {
+    if (document.deleted || document.type !== 'section') continue;
+    const key = `${document.fields['bookId'] as string}::${document.fields['normalizedName'] as string}`;
+    const group = groups.get(key) ?? [];
+    group.push(document);
+    groups.set(key, group);
+  }
+  for (const group of groups.values()) {
+    const sorted = [...group].sort((left, right) => {
+      const byUpdatedAt = right.updatedAt - left.updatedAt;
+      return byUpdatedAt !== 0 ? byUpdatedAt : left.id.localeCompare(right.id);
+    });
+    const winner = sorted[0];
+    if (winner === undefined) continue;
+    const bookId = winner.fields['bookId'] as string;
+    if (database.getBook(bookId) === null) continue;
+    const canonicalId = sectionAliases.get(winner.id) ?? winner.id;
+    const existingCanonical = database.getSectionRow(canonicalId);
+    const earliestCreatedAt = group
+      .map((document) => document.createdAt)
+      .reduce<number>((a, b) => (a < b ? a : b), winner.createdAt);
+    database.upsertSectionRow({
+      id: canonicalId,
+      bookId,
+      name: winner.fields['name'] as string,
+      normalizedName: winner.fields['normalizedName'] as string,
+      sortOrder: winner.fields['sortOrder'] as number,
+      createdAt:
+        existingCanonical === null
+          ? earliestCreatedAt
+          : Math.min(existingCanonical.createdAt, earliestCreatedAt),
+      updatedAt: winner.updatedAt,
+    });
+    for (const document of group) {
+      if (document.id === canonicalId) continue;
+      database.reassignNotesSectionDirect(document.id, canonicalId);
+      database.deleteSectionRowDirect(document.id);
+    }
+  }
+}
+
 function applyTombstones(
   database: CardNoteDatabase,
   documents: SyncDocument[],
@@ -394,6 +498,9 @@ function applyTombstones(
   for (const document of deleted.filter((d) => d.type === 'note')) {
     database.deleteNoteRowDirect(document.id);
   }
+  for (const document of deleted.filter((d) => d.type === 'section')) {
+    database.deleteSectionRowDirect(document.id);
+  }
   for (const document of deleted.filter((d) => d.type === 'book')) {
     database.deleteBookRowDirect(document.id);
   }
@@ -407,6 +514,7 @@ function applyUpserts(
   attachments: { importSynced(input: ImportSyncedInput & { sourcePath: string }): void },
   documents: SyncDocument[],
   tagAliases: Map<string, string>,
+  sectionAliases: Map<string, string>,
   workspacePath: string | null,
 ): void {
   const active = documents.filter((d) => !d.deleted);
@@ -420,11 +528,25 @@ function applyUpserts(
       updatedAt: document.updatedAt,
     });
   }
+  mergeSections(database, documents, sectionAliases);
   mergeTags(database, documents, tagAliases);
   for (const document of active.filter((d) => d.type === 'note')) {
+    const hasSectionId = Object.prototype.hasOwnProperty.call(document.fields, 'sectionId');
+    const rawSectionId = hasSectionId
+      ? ((document.fields['sectionId'] as string | null) ?? null)
+      : null;
+    const mappedSectionId =
+      rawSectionId === null ? null : (sectionAliases.get(rawSectionId) ?? rawSectionId);
+    const validSectionId =
+      mappedSectionId !== null &&
+      database.getSectionRow(mappedSectionId)?.bookId === (document.fields['bookId'] as string)
+        ? mappedSectionId
+        : null;
     database.upsertNoteRow({
       id: document.id,
       bookId: document.fields['bookId'] as string,
+      sectionId: validSectionId,
+      hasSectionId,
       quote: document.fields['quote'] as string,
       comment: (document.fields['comment'] as string | null) ?? null,
       pageStart: (document.fields['pageStart'] as number | null) ?? null,

@@ -500,3 +500,100 @@ test('M6 兼容：旧 card_note 同步仓库（含 links/ 与 ai_accepted 标签
     context.cleanup();
   }
 });
+
+test('分类同步：快照含 sections/，同名冲突自动合并，旧版缺 sectionId 不清空本地分类', () => {
+  const source = makeContext();
+  const target = makeContext();
+  try {
+    const book = source.database.createBook('同步分类书');
+    const section = source.database.createSection(book.id, '核心概念');
+    const note = source.database.saveNote({
+      noteId: null,
+      bookId: book.id,
+      sectionId: section.id,
+      quote: '已分类笔记',
+      comment: null,
+      pageStart: null,
+      pageEnd: null,
+    });
+
+    exportSnapshot(source.database, source.workspace, DEVICE);
+    assert.equal(existsSync(join(source.workspace, 'sections', `${section.id}.json`)), true);
+
+    const docs = readAndValidate(source.workspace);
+    importDocuments(target.database, target.attachments, docs, source.workspace);
+    assert.equal(target.database.listSections(book.id).length, 1);
+    assert.equal(target.database.getNote(note.id)?.sectionId, section.id);
+
+    // 模拟旧版客户端编辑同一条笔记：文档不含 sectionId 键 → 不得抹掉本地分类
+    const legacyNoteDoc = decodeDocument(
+      JSON.stringify({
+        type: 'note',
+        id: note.id,
+        deleted: false,
+        createdAt: note.createdAt,
+        updatedAt: note.updatedAt + 1000,
+        contentRevision: 2,
+        bookId: book.id,
+        quote: '旧端编辑后的文本',
+        comment: null,
+      }),
+    );
+    importDocuments(target.database, target.attachments, [legacyNoteDoc], null);
+    assert.equal(target.database.getNote(note.id)?.quote, '旧端编辑后的文本');
+    assert.equal(target.database.getNote(note.id)?.sectionId, section.id);
+
+    // 新版显式写入 sectionId: null → 正常清空分类
+    const clearSectionDoc = decodeDocument(
+      JSON.stringify({
+        type: 'note',
+        id: note.id,
+        deleted: false,
+        createdAt: note.createdAt,
+        updatedAt: note.updatedAt + 2000,
+        contentRevision: 3,
+        bookId: book.id,
+        sectionId: null,
+        quote: '主动移至未分类',
+        comment: null,
+      }),
+    );
+    importDocuments(target.database, target.attachments, [clearSectionDoc], null);
+    assert.equal(target.database.getNote(note.id)?.sectionId, null);
+
+    // 多端同书创建同名分类 → 导入合并到已有 canonical ID 并重映射笔记
+    const dupSecDoc = decodeDocument(
+      JSON.stringify({
+        type: 'section',
+        id: 'dup-sec-remote',
+        deleted: false,
+        createdAt: section.createdAt,
+        updatedAt: section.updatedAt + 5000,
+        bookId: book.id,
+        name: '核心概念',
+        normalizedName: '核心概念',
+        sortOrder: 0,
+      }),
+    );
+    const refNoteDoc = decodeDocument(
+      JSON.stringify({
+        type: 'note',
+        id: 'note-from-other-device',
+        deleted: false,
+        createdAt: note.createdAt,
+        updatedAt: note.updatedAt + 5000,
+        contentRevision: 1,
+        bookId: book.id,
+        sectionId: 'dup-sec-remote',
+        quote: '来自另一端的笔记',
+        comment: null,
+      }),
+    );
+    importDocuments(target.database, target.attachments, [dupSecDoc, refNoteDoc], null);
+    assert.equal(target.database.listSections(book.id).length, 1);
+    assert.equal(target.database.getNote('note-from-other-device')?.sectionId, section.id);
+  } finally {
+    source.cleanup();
+    target.cleanup();
+  }
+});

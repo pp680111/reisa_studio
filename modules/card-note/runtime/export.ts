@@ -1,5 +1,5 @@
 import { writeFileSync, readFileSync } from 'node:fs';
-import type { CardNoteDatabase, Note } from './database.ts';
+import type { CardNoteDatabase, Note, Section } from './database.ts';
 
 /**
  * 单个笔记本导出/导入（迁移自 card_note `lib/features/export/data/book_export_service.dart`）。
@@ -58,6 +58,7 @@ export function buildExport(
   if (book === null) {
     throw new Error('笔记本不存在或已被删除');
   }
+  const sections = database.listSections(bookId);
   const notes = [...database.listNotes(bookId)]
     .sort((left, right) => {
       const byCreatedAt = left.createdAt - right.createdAt;
@@ -66,8 +67,14 @@ export function buildExport(
     .map((note) => ({ note, tags: database.getTagsForNote(note.id).map((tag) => tag.name) }));
   const content =
     format === 'markdown'
-      ? toMarkdown(book.title, book.remark, notes, options.nowIso ?? new Date().toISOString())
-      : toJson(book, notes, options.nowIso ?? new Date().toISOString());
+      ? toMarkdown(
+          book.title,
+          book.remark,
+          sections,
+          notes,
+          options.nowIso ?? new Date().toISOString(),
+        )
+      : toJson(book, sections, notes, options.nowIso ?? new Date().toISOString());
   return { content, suggestedFileName: suggestedFileName(book, format) };
 }
 
@@ -84,50 +91,88 @@ export function writeExport(
   return { written: true, byteSize: Buffer.byteLength(preview.content, 'utf-8') };
 }
 
+function appendMarkdownNote(
+  buffer: string[],
+  headingPrefix: string,
+  index: number,
+  note: Note,
+  tags: string[],
+): void {
+  buffer.push(
+    '---',
+    '',
+    `${headingPrefix} 笔记 ${index + 1}`,
+    '',
+    `**创建时间：** ${formatTimestamp(note.createdAt)}`,
+    `**页码：** ${pageLabel(note.pageStart, note.pageEnd)}`,
+    `**标签：** ${tags.length === 0 ? '无' : tags.join('、')}`,
+    '',
+  );
+  if (note.quote.trim() !== '') {
+    buffer.push(`${headingPrefix}# 原文`, note.quote, '');
+  }
+  buffer.push(
+    `${headingPrefix}# 正文`,
+    note.comment !== null && note.comment.trim() !== '' ? note.comment : '（无）',
+    '',
+  );
+}
+
 function toMarkdown(
   title: string,
   remark: string | null,
+  sections: Section[],
   entries: Array<{ note: Note; tags: string[] }>,
   nowIso: string,
 ): string {
   const buffer = [`# ${title}`, '', `> 导出时间：${nowIso}`, `> 笔记数量：${entries.length}`];
+  if (sections.length > 0) {
+    buffer.push(`> 分类数量：${sections.length}`);
+  }
   if (remark !== null) {
     // 多行备注逐行接在引用区；仅首行带「备注：」前缀。
     const [first, ...rest] = remark.split('\n');
     buffer.push(`> 备注：${first ?? ''}`, ...rest.map((line) => `> ${line}`));
   }
   buffer.push('');
-  for (let index = 0; index < entries.length; index++) {
-    const entry = entries[index];
-    if (entry === undefined) continue;
-    const { note, tags } = entry;
-    buffer.push(
-      '---',
-      '',
-      `## 笔记 ${index + 1}`,
-      '',
-      `**创建时间：** ${formatTimestamp(note.createdAt)}`,
-      `**页码：** ${pageLabel(note.pageStart, note.pageEnd)}`,
-      `**标签：** ${tags.length === 0 ? '无' : tags.join('、')}`,
-      '',
-    );
-    if (note.quote.trim() !== '') {
-      buffer.push('### 原文', note.quote, '');
+  if (sections.length === 0) {
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index];
+      if (entry === undefined) continue;
+      appendMarkdownNote(buffer, '##', index, entry.note, entry.tags);
     }
-    buffer.push(
-      '### 正文',
-      note.comment !== null && note.comment.trim() !== '' ? note.comment : '（无）',
-      '',
-    );
+    return buffer.join('\n');
+  }
+
+  for (const section of sections) {
+    const group = entries.filter((entry) => entry.note.sectionId === section.id);
+    if (group.length === 0) continue;
+    buffer.push(`## ${section.name}`, '');
+    for (let index = 0; index < group.length; index++) {
+      const entry = group[index];
+      if (entry === undefined) continue;
+      appendMarkdownNote(buffer, '###', index, entry.note, entry.tags);
+    }
+  }
+  const uncategorized = entries.filter((entry) => entry.note.sectionId === null);
+  if (uncategorized.length > 0) {
+    buffer.push('## 未分类', '');
+    for (let index = 0; index < uncategorized.length; index++) {
+      const entry = uncategorized[index];
+      if (entry === undefined) continue;
+      appendMarkdownNote(buffer, '###', index, entry.note, entry.tags);
+    }
   }
   return buffer.join('\n');
 }
 
 function toJson(
   book: { id: string; title: string; remark: string | null; createdAt: number; updatedAt: number },
+  sections: Section[],
   entries: Array<{
     note: {
       id: string;
+      sectionId: string | null;
       quote: string;
       comment: string | null;
       pageStart: number | null;
@@ -150,8 +195,18 @@ function toJson(
       createdAt: book.createdAt,
       updatedAt: book.updatedAt,
     },
+    ...(sections.length > 0
+      ? {
+          sections: sections.map((section) => ({
+            id: section.id,
+            name: section.name,
+            sortOrder: section.sortOrder,
+          })),
+        }
+      : {}),
     notes: entries.map(({ note, tags }) => ({
       id: note.id,
+      ...(sections.length > 0 || note.sectionId !== null ? { sectionId: note.sectionId } : {}),
       quote: note.quote,
       comment: note.comment,
       pageStart: note.pageStart,
@@ -182,14 +237,23 @@ export function importFromJsonString(database: CardNoteDatabase, source: string)
   database.transaction(() => {
     const book = database.createBook(parsed.title, parsed.remark);
     importedBookId = book.id;
+    const sectionIdMap = new Map<string, string>();
+    const orderedSections = [...parsed.sections].sort((a, b) => a.sortOrder - b.sortOrder);
+    for (const section of orderedSections) {
+      const created = database.createSection(book.id, section.name);
+      sectionIdMap.set(section.id, created.id);
+    }
     for (const entry of parsed.notes) {
       const tagIds = new Set<string>();
       for (const tagName of entry.tags) {
         tagIds.add(database.ensureTag(tagName).id);
       }
+      const mappedSectionId =
+        entry.sectionId === null ? null : (sectionIdMap.get(entry.sectionId) ?? null);
       database.saveNote({
         noteId: null,
         bookId: book.id,
+        sectionId: mappedSectionId,
         quote: entry.quote,
         comment: entry.comment,
         pageStart: entry.pageStart,
@@ -205,7 +269,14 @@ export function importFromJsonString(database: CardNoteDatabase, source: string)
   return { bookId: importedBook.id, title: importedBook.title, noteCount: parsed.notes.length };
 }
 
+interface ParsedImportSection {
+  readonly id: string;
+  readonly name: string;
+  readonly sortOrder: number;
+}
+
 interface ParsedImportNote {
+  readonly sectionId: string | null;
   readonly quote: string;
   readonly comment: string | null;
   readonly pageStart: number | null;
@@ -216,6 +287,7 @@ interface ParsedImportNote {
 function parseJsonImport(source: string): {
   title: string;
   remark: string | null;
+  sections: ParsedImportSection[];
   notes: ParsedImportNote[];
 } {
   let decoded: unknown;
@@ -246,6 +318,37 @@ function parseJsonImport(source: string): {
   if (remark !== null && remark !== undefined && typeof remark !== 'string') {
     throw new Error('导出文件中的笔记本备注无效');
   }
+  const rawSections = record['sections'];
+  const importedSections: ParsedImportSection[] = [];
+  if (rawSections !== undefined) {
+    if (!Array.isArray(rawSections)) {
+      throw new Error('导出文件中的分类数据无效');
+    }
+    for (let index = 0; index < rawSections.length; index++) {
+      const item = rawSections[index];
+      if (typeof item !== 'object' || item === null) {
+        throw new Error(`第 ${index + 1} 个分类格式无效`);
+      }
+      const entry = item as Record<string, unknown>;
+      const id = entry['id'];
+      const name = entry['name'];
+      const sortOrder = entry['sortOrder'];
+      if (typeof id !== 'string' || id.trim() === '') {
+        throw new Error(`第 ${index + 1} 个分类 ID 无效`);
+      }
+      if (typeof name !== 'string' || name.trim() === '') {
+        throw new Error(`第 ${index + 1} 个分类名称无效`);
+      }
+      importedSections.push({
+        id: id.trim(),
+        name: name.trim(),
+        sortOrder:
+          typeof sortOrder === 'number' && Number.isInteger(sortOrder) && sortOrder >= 0
+            ? sortOrder
+            : index,
+      });
+    }
+  }
   const importedNotes: ParsedImportNote[] = [];
   for (let index = 0; index < notes.length; index++) {
     const label = `第 ${index + 1} 条笔记`;
@@ -254,6 +357,10 @@ function parseJsonImport(source: string): {
       throw new Error(`${label}格式无效`);
     }
     const entry = value as Record<string, unknown>;
+    const sectionId = entry['sectionId'];
+    if (sectionId !== null && sectionId !== undefined && typeof sectionId !== 'string') {
+      throw new Error(`${label}的分类 ID 无效`);
+    }
     const quote = entry['quote'];
     const comment = entry['comment'];
     const pageStart = entry['pageStart'];
@@ -282,6 +389,7 @@ function parseJsonImport(source: string): {
       throw new Error(`${label}的标签无效`);
     }
     importedNotes.push({
+      sectionId: typeof sectionId === 'string' && sectionId.trim() !== '' ? sectionId.trim() : null,
       quote,
       comment: typeof comment === 'string' ? comment : null,
       pageStart: typeof pageStart === 'number' ? pageStart : null,
@@ -292,6 +400,7 @@ function parseJsonImport(source: string): {
   return {
     title: title.trim(),
     remark: typeof remark === 'string' && remark.trim() !== '' ? remark.trim() : null,
+    sections: importedSections,
     notes: importedNotes,
   };
 }

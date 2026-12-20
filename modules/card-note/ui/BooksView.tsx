@@ -202,6 +202,14 @@ export function BooksView({
                 </span>
                 <span className="card-note-book-info">
                   <span className="card-note-book-title">{book.title}</span>
+                  <span className="card-note-book-stats">
+                    {book.sectionCount > 0 && (
+                      <span className="card-note-book-stat-chip">
+                        <Icon name="folder" size={12} /> {book.sectionCount} 个分类
+                      </span>
+                    )}
+                    <span className="card-note-book-stat-muted">{book.noteCount} 条笔记</span>
+                  </span>
                   <span className="card-note-row-meta">更新于 {formatTime(book.updatedAt)}</span>
                 </span>
               </button>

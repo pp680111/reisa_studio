@@ -335,3 +335,59 @@ test('同步进行中停用：停用等待在途同步、取消信号到达 git�
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('页面服务：分类 CRUD、排序、笔记快捷移动与书籍计数全链路', async () => {
+  const { pageService, cleanup } = await makeHost();
+  try {
+    const book = await pageService('create_book', { title: '分类全链路' });
+    assert.equal(book.sectionCount, 0);
+    assert.equal(book.noteCount, 0);
+
+    const s1 = await pageService('create_section', { bookId: book.id, name: '核心' });
+    const s2 = await pageService('create_section', { bookId: book.id, name: '案例' });
+    await assert.rejects(
+      () => pageService('create_section', { bookId: book.id, name: '  核心  ' }),
+      /同名分类/,
+    );
+
+    const renamed = await pageService('update_section', {
+      sectionId: s2.id,
+      name: '案例素材',
+    });
+    assert.equal(renamed.name, '案例素材');
+
+    const reordered = await pageService('reorder_sections', {
+      bookId: book.id,
+      sectionIds: [s2.id, s1.id],
+    });
+    assert.deepEqual(
+      reordered.map((item) => item.id),
+      [s2.id, s1.id],
+    );
+
+    const saved = await pageService('save_note', {
+      bookId: book.id,
+      sectionId: s1.id,
+      quote: '示例笔记',
+      comment: null,
+      pageStart: null,
+      pageEnd: null,
+    });
+    const moved = await pageService('move_note_to_section', {
+      noteId: saved.id,
+      sectionId: s2.id,
+    });
+    assert.equal(moved.sectionId, s2.id);
+    assert.equal(moved.contentRevision, 1);
+
+    const listed = await pageService('list_books', {});
+    assert.equal(listed[0].sectionCount, 2);
+    assert.equal(listed[0].noteCount, 1);
+
+    await pageService('delete_section', { sectionId: s2.id });
+    const afterDelete = await pageService('get_note', { noteId: saved.id });
+    assert.equal(afterDelete.sectionId, null);
+  } finally {
+    await cleanup();
+  }
+});

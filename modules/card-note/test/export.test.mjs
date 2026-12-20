@@ -319,3 +319,67 @@ test('writeExport 落盘且字节数与内容一致；importFromPath 读取真�
     database.close();
   }
 });
+
+test('存在分类时：Markdown 按分类分节导出，JSON 往返保留分类与归属', () => {
+  const database = makeDatabase();
+  const book = database.createBook('分类导出书');
+  const secConcept = database.createSection(book.id, '核心概念');
+  const secCase = database.createSection(book.id, '案例');
+  database.saveNote({
+    noteId: null,
+    bookId: book.id,
+    sectionId: secConcept.id,
+    quote: '可供性定义',
+    comment: null,
+    pageStart: 1,
+    pageEnd: 1,
+    tagIds: [],
+  });
+  database.saveNote({
+    noteId: null,
+    bookId: book.id,
+    sectionId: secCase.id,
+    quote: '诺曼门案例',
+    comment: null,
+    pageStart: 2,
+    pageEnd: 2,
+    tagIds: [],
+  });
+  database.saveNote({
+    noteId: null,
+    bookId: book.id,
+    sectionId: null,
+    quote: '待归档摘录',
+    comment: null,
+    pageStart: null,
+    pageEnd: null,
+    tagIds: [],
+  });
+
+  const md = buildExport(database, book.id, 'markdown', { nowIso: FIXED_NOW }).content;
+  assert.ok(md.includes('> 分类数量：2'));
+  assert.ok(md.includes('## 核心概念'));
+  assert.ok(md.includes('## 案例'));
+  assert.ok(md.includes('## 未分类'));
+  assert.ok(md.indexOf('## 核心概念') < md.indexOf('## 案例'));
+  assert.ok(md.indexOf('## 案例') < md.indexOf('## 未分类'));
+
+  const jsonContent = buildExport(database, book.id, 'json', { nowIso: FIXED_NOW }).content;
+  const fresh = makeDatabase();
+  try {
+    const imported = importFromJsonString(fresh, jsonContent);
+    const sections = fresh.listSections(imported.bookId);
+    assert.deepEqual(
+      sections.map((section) => section.name),
+      ['核心概念', '案例'],
+    );
+    const notes = fresh.listNotes(imported.bookId);
+    const byQuote = new Map(notes.map((note) => [note.quote, note]));
+    assert.equal(byQuote.get('可供性定义')?.sectionId, sections[0].id);
+    assert.equal(byQuote.get('诺曼门案例')?.sectionId, sections[1].id);
+    assert.equal(byQuote.get('待归档摘录')?.sectionId, null);
+  } finally {
+    fresh.close();
+    database.close();
+  }
+});

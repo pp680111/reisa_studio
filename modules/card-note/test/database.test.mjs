@@ -420,3 +420,170 @@ test('笔记本内搜索只匹配原文与正文（不区分大小写）', () =>
 test('note-tag 同步身份与仓库格式一致', () => {
   assert.equal(noteTagSyncId('note-1', 'tag-1'), 'note-1--tag-1');
 });
+
+test('分类管理：同书禁止同名（忽略大小写与空白），跨书允许同名，支持排序与重命名', () => {
+  const database = makeDatabase();
+  const bookA = database.createBook('书 A');
+  const bookB = database.createBook('书 B');
+
+  const s1 = database.createSection(bookA.id, '  Core Concepts  ');
+  const s2 = database.createSection(bookA.id, '案例');
+  assert.equal(s1.name, 'Core Concepts');
+  assert.equal(s1.normalizedName, 'core concepts');
+  assert.equal(s1.sortOrder, 0);
+  assert.equal(s2.sortOrder, 1);
+
+  // 同书同名拒绝
+  assert.throws(() => database.createSection(bookA.id, 'core concepts'), /同名分类/);
+  // 跨书同名允许
+  const sB = database.createSection(bookB.id, 'Core Concepts');
+  assert.equal(sB.bookId, bookB.id);
+
+  // 重命名冲突拒绝
+  assert.throws(() => database.updateSection(s2.id, '  CORE CONCEPTS '), /同名分类/);
+  const renamed = database.updateSection(s2.id, '案例与观察');
+  assert.equal(renamed.name, '案例与观察');
+
+  // 排序
+  const reordered = database.reorderSections(bookA.id, [s2.id, s1.id]);
+  assert.deepEqual(
+    reordered.map((item) => item.id),
+    [s2.id, s1.id],
+  );
+  assert.deepEqual(
+    reordered.map((item) => item.sortOrder),
+    [0, 1],
+  );
+
+  // 统计
+  const counts = database.getBookCounts();
+  assert.deepEqual(counts.get(bookA.id), { sectionCount: 2, noteCount: 0 });
+  assert.deepEqual(counts.get(bookB.id), { sectionCount: 1, noteCount: 0 });
+});
+
+test('移动笔记分类不递增 revision，跨书分类被拒绝；删除分类安全置空并写 outbox', () => {
+  const database = makeDatabase();
+  const bookA = database.createBook('书 A');
+  const bookB = database.createBook('书 B');
+  const secA = database.createSection(bookA.id, '核心');
+  const secB = database.createSection(bookB.id, '他书分类');
+
+  const note = database.saveNote({
+    noteId: null,
+    bookId: bookA.id,
+    sectionId: secA.id,
+    quote: '一条笔记',
+    comment: null,
+    pageStart: null,
+    pageEnd: null,
+  });
+  assert.equal(note.sectionId, secA.id);
+  assert.equal(note.contentRevision, 1);
+
+  // 跨书拒绝
+  assert.throws(() => database.moveNoteToSection(note.id, secB.id), /不属于当前笔记本/);
+  assert.throws(
+    () =>
+      database.saveNote({
+        noteId: note.id,
+        bookId: bookA.id,
+        sectionId: secB.id,
+        quote: '一条笔记',
+        comment: null,
+        pageStart: null,
+        pageEnd: null,
+      }),
+    /不属于当前笔记本/,
+  );
+
+  // 未传 sectionId 编辑时保留原分类
+  const edited = database.saveNote({
+    noteId: note.id,
+    bookId: bookA.id,
+    quote: '改了正文',
+    comment: null,
+    pageStart: null,
+    pageEnd: null,
+  });
+  assert.equal(edited.sectionId, secA.id);
+  assert.equal(edited.contentRevision, 2);
+
+  // moveNoteToSection 不递增 contentRevision
+  const movedToNull = database.moveNoteToSection(note.id, null);
+  assert.equal(movedToNull.sectionId, null);
+  assert.equal(movedToNull.contentRevision, 2);
+  database.moveNoteToSection(note.id, secA.id);
+
+  // 删除分类：笔记不删、section_id 置空，outbox 写 section:tombstone + note:upsert
+  database.acknowledgeSyncChanges(database.getPendingSyncChanges());
+  database.deleteSection(secA.id);
+  assert.equal(database.listSections(bookA.id).length, 0);
+  const afterDelete = database.getNote(note.id);
+  assert.equal(afterDelete?.sectionId, null);
+  assert.equal(afterDelete?.quote, '改了正文');
+  const ops = database
+    .getPendingSyncChanges()
+    .map((change) => `${change.entityType}:${change.operation}`)
+    .sort();
+  assert.deepEqual(ops, ['note:upsert', 'section:tombstone']);
+
+  // 删除笔记本同时记录 section tombstone
+  const sec2 = database.createSection(bookA.id, '待删分类');
+  database.acknowledgeSyncChanges(database.getPendingSyncChanges());
+  database.deleteBook(bookA.id);
+  const bookDelOps = database
+    .getPendingSyncChanges()
+    .map((change) => `${change.entityType}:${change.entityId}:${change.operation}`)
+    .sort();
+  assert.ok(bookDelOps.includes(`section:${sec2.id}:tombstone`));
+});
+
+test('老库迁移：无 sections 表与无 section_id 列的 notes 表打开时自动补齐', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'card-note-legacy-sec-'));
+  try {
+    const file = join(directory, 'legacy.sqlite');
+    const legacy = new DatabaseSync(file);
+    legacy.exec(`
+      CREATE TABLE books (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        remark TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE notes (
+        id TEXT PRIMARY KEY,
+        book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+        quote TEXT NOT NULL,
+        comment TEXT,
+        page_start INTEGER,
+        page_end INTEGER,
+        content_revision INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+    `);
+    legacy
+      .prepare('INSERT INTO books (id, title, remark, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
+      .run('legacy-b', '旧库笔记本', null, 100, 100);
+    legacy
+      .prepare(
+        'INSERT INTO notes (id, book_id, quote, comment, page_start, page_end, content_revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run('legacy-n', 'legacy-b', '旧笔记', null, null, null, 1, 100, 100);
+    legacy.close();
+
+    const database = new CardNoteDatabase(file);
+    try {
+      const note = database.getNote('legacy-n');
+      assert.equal(note?.sectionId, null);
+      const sec = database.createSection('legacy-b', '新增分类');
+      const moved = database.moveNoteToSection('legacy-n', sec.id);
+      assert.equal(moved.sectionId, sec.id);
+    } finally {
+      database.close();
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

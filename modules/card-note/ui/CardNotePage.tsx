@@ -17,7 +17,7 @@ import './CardNotePage.css';
 type View =
   | { name: 'books' }
   | { name: 'book'; bookId: string }
-  | { name: 'editor'; bookId: string; noteId: string | null }
+  | { name: 'editor'; bookId: string; noteId: string | null; initialSectionId?: string | null }
   | { name: 'tags' };
 
 export function CardNotePage({
@@ -47,14 +47,17 @@ export function CardNotePage({
           notify={notify}
           refreshToken={bookRefreshToken}
           onBack={() => setView({ name: 'books' })}
-          onOpenEditor={(noteId) => setView({ name: 'editor', bookId: view.bookId, noteId })}
+          onOpenEditor={(noteId, initialSectionId) =>
+            setView({ name: 'editor', bookId: view.bookId, noteId, initialSectionId })
+          }
         />
       )}
       {view.name === 'editor' && (
         <NoteEditorView
-          key={view.noteId ?? 'new'}
+          key={view.noteId ?? `new:${view.initialSectionId ?? 'none'}`}
           bookId={view.bookId}
           noteId={view.noteId}
+          initialSectionId={view.initialSectionId ?? null}
           notify={notify}
           onBack={() => setView({ name: 'book', bookId: view.bookId })}
           onFinished={() => {

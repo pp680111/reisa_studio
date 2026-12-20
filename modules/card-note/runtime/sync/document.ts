@@ -10,14 +10,23 @@
 const FORMAT_NAME = 'card-note-sync';
 const FORMAT_VERSION = 1;
 
-/** 与源 SyncEntityType 一致（减 link）。 */
-export const SYNC_ENTITY_TYPES = ['book', 'note', 'tag', 'note-tag', 'attachment'] as const;
+/** 与源 SyncEntityType 一致（减 link，增 section）。 */
+export const SYNC_ENTITY_TYPES = [
+  'book',
+  'section',
+  'note',
+  'tag',
+  'note-tag',
+  'attachment',
+] as const;
 export type SyncEntityTypeValue = (typeof SYNC_ENTITY_TYPES)[number];
 
 export function syncDirectoryFor(type: SyncEntityTypeValue): string {
   switch (type) {
     case 'book':
       return 'books';
+    case 'section':
+      return 'sections';
     case 'note':
       return 'notes';
     case 'tag':
@@ -118,8 +127,18 @@ function validateFields(
       // v0.3 新增可选字段：旧版应用/旧同步仓库的 book 文档没有 remark（缺省视为 null）。
       nullableString(fields, 'remark');
       break;
+    case 'section':
+      requiredString(fields, 'bookId');
+      requiredString(fields, 'name');
+      requiredString(fields, 'normalizedName');
+      if (!Number.isInteger(fields['sortOrder']) || (fields['sortOrder'] as number) < 0) {
+        throw new Error('分类 sortOrder 无效');
+      }
+      break;
     case 'note': {
       requiredString(fields, 'bookId');
+      // 分类为可选字段：旧版文档缺 sectionId 时在导入侧保留本地分类，新笔记默认 null。
+      nullableString(fields, 'sectionId');
       // 摘录自 v0.2 允许为空字符串（无摘录的纯笔记）；类型仍必须是 string。
       // 旧版本应用收到空摘录文档会在读取侧校验失败，属显式错误、不污染数据。
       if (typeof fields['quote'] !== 'string') {

@@ -17,6 +17,7 @@ import {
   type ReadAttachmentResultJson,
   type SavedResultJson,
   type SaveNoteResultJson,
+  type SectionJson,
   type StatsJson,
   type SyncRunResultJson,
   type SyncStatusJson,
@@ -28,6 +29,7 @@ import {
   type Attachment,
   type Book,
   type Note,
+  type Section,
   type Tag,
 } from './database.ts';
 import { AttachmentStore, probeImage } from './attachments.ts';
@@ -182,20 +184,46 @@ export class CardNoteRuntime implements RuntimeModule {
           const stats: StatsJson = database.stats();
           return stats;
         }
-        case PAGE_ACTIONS.listBooks:
-          return database.listBooks().map(toBookJson);
+        case PAGE_ACTIONS.listBooks: {
+          const counts = database.getBookCounts();
+          return database.listBooks().map((book) => toBookJson(book, counts.get(book.id)));
+        }
         case PAGE_ACTIONS.getBook: {
           const book = database.getBook(string('bookId'));
-          return book === null ? null : toBookJson(book);
+          if (book === null) return null;
+          const counts = database.getBookCounts();
+          return toBookJson(book, counts.get(book.id));
         }
-        case PAGE_ACTIONS.createBook:
-          return toBookJson(database.createBook(string('title'), optionalString('remark')));
-        case PAGE_ACTIONS.updateBook:
-          return toBookJson(
-            database.updateBook(string('bookId'), string('title'), optionalString('remark')),
+        case PAGE_ACTIONS.createBook: {
+          const book = database.createBook(string('title'), optionalString('remark'));
+          return toBookJson(book, { sectionCount: 0, noteCount: 0 });
+        }
+        case PAGE_ACTIONS.updateBook: {
+          const book = database.updateBook(
+            string('bookId'),
+            string('title'),
+            optionalString('remark'),
           );
+          const counts = database.getBookCounts();
+          return toBookJson(book, counts.get(book.id));
+        }
         case PAGE_ACTIONS.deleteBook: {
           database.deleteBook(string('bookId'));
+          const receipt: DeletedResultJson = { deleted: true };
+          return receipt;
+        }
+        case PAGE_ACTIONS.listSections:
+          return database.listSections(string('bookId')).map(toSectionJson);
+        case PAGE_ACTIONS.createSection:
+          return toSectionJson(database.createSection(string('bookId'), string('name')));
+        case PAGE_ACTIONS.updateSection:
+          return toSectionJson(database.updateSection(string('sectionId'), string('name')));
+        case PAGE_ACTIONS.reorderSections:
+          return database
+            .reorderSections(string('bookId'), stringList('sectionIds'))
+            .map(toSectionJson);
+        case PAGE_ACTIONS.deleteSection: {
+          database.deleteSection(string('sectionId'));
           const receipt: DeletedResultJson = { deleted: true };
           return receipt;
         }
@@ -208,9 +236,11 @@ export class CardNoteRuntime implements RuntimeModule {
           return note === null ? null : toNoteJson(note);
         }
         case PAGE_ACTIONS.saveNote: {
+          const hasSectionId = Object.prototype.hasOwnProperty.call(payload, 'sectionId');
           const saved = database.saveNote({
             noteId: optionalString('noteId'),
             bookId: string('bookId'),
+            ...(hasSectionId ? { sectionId: optionalString('sectionId') } : {}),
             quote: validateNoteContent(string('quote'), optionalString('comment')),
             comment: optionalString('comment'),
             pageStart: optionalInt('pageStart'),
@@ -257,6 +287,13 @@ export class CardNoteRuntime implements RuntimeModule {
             contentRevision: saved.contentRevision,
           };
           return receipt;
+        }
+        case PAGE_ACTIONS.moveNoteToSection: {
+          const moved = database.moveNoteToSection(
+            string('noteId'),
+            optionalString('sectionId'),
+          );
+          return toNoteJson(moved);
         }
         case PAGE_ACTIONS.deleteNote: {
           database.deleteNote(string('noteId'));
@@ -382,13 +419,30 @@ export class CardNoteRuntime implements RuntimeModule {
 
 // 领域实体 → 页面服务 DTO 的序列化收口：返回类型绑定 contracts.ts 契约，
 // DTO 字段增删改在此处（以及 ui 侧调用签名）编译失败，替代原先的 as unknown as JsonValue 盲转。
-function toBookJson(book: Book): BookJson {
+function toBookJson(
+  book: Book,
+  counts: { sectionCount: number; noteCount: number } = { sectionCount: 0, noteCount: 0 },
+): BookJson {
   return {
     id: book.id,
     title: book.title,
     remark: book.remark,
+    sectionCount: counts.sectionCount,
+    noteCount: counts.noteCount,
     createdAt: book.createdAt,
     updatedAt: book.updatedAt,
+  };
+}
+
+function toSectionJson(section: Section): SectionJson {
+  return {
+    id: section.id,
+    bookId: section.bookId,
+    name: section.name,
+    normalizedName: section.normalizedName,
+    sortOrder: section.sortOrder,
+    createdAt: section.createdAt,
+    updatedAt: section.updatedAt,
   };
 }
 
@@ -396,6 +450,7 @@ function toNoteJson(note: Note): NoteJson {
   return {
     id: note.id,
     bookId: note.bookId,
+    sectionId: note.sectionId,
     quote: note.quote,
     comment: note.comment,
     pageStart: note.pageStart,

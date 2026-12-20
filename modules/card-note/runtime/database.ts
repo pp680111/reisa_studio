@@ -26,9 +26,20 @@ CREATE TABLE IF NOT EXISTS books (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sections (
+  id TEXT PRIMARY KEY,
+  book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  normalized_name TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (book_id, normalized_name)
+);
 CREATE TABLE IF NOT EXISTS notes (
   id TEXT PRIMARY KEY,
   book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  section_id TEXT REFERENCES sections(id) ON DELETE SET NULL,
   quote TEXT NOT NULL,
   comment TEXT,
   page_start INTEGER,
@@ -86,9 +97,20 @@ export interface Book {
   readonly updatedAt: number;
 }
 
+export interface Section {
+  readonly id: string;
+  readonly bookId: string;
+  readonly name: string;
+  readonly normalizedName: string;
+  readonly sortOrder: number;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
 export interface Note {
   readonly id: string;
   readonly bookId: string;
+  readonly sectionId: string | null;
   readonly quote: string;
   readonly comment: string | null;
   readonly pageStart: number | null;
@@ -130,6 +152,8 @@ export interface SaveNoteInput {
   /** null 表示新建。 */
   readonly noteId: string | null;
   readonly bookId: string;
+  /** 未传时：新建默认 null，编辑保留原所属分类；显式传 null 移至未分类。 */
+  readonly sectionId?: string | null;
   readonly quote: string;
   readonly comment: string | null;
   readonly pageStart: number | null;
@@ -138,6 +162,10 @@ export interface SaveNoteInput {
 }
 
 export function normalizeTagName(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+export function normalizeSectionName(value: string): string {
   return value.trim().toLowerCase();
 }
 
@@ -161,9 +189,20 @@ interface BookRow {
   updated_at: number;
 }
 
+interface SectionRow {
+  id: string;
+  book_id: string;
+  name: string;
+  normalized_name: string;
+  sort_order: number;
+  created_at: number;
+  updated_at: number;
+}
+
 interface NoteRow {
   id: string;
   book_id: string;
+  section_id: string | null;
   quote: string;
   comment: string | null;
   page_start: number | null;
@@ -204,10 +243,23 @@ function toBook(row: BookRow): Book {
   };
 }
 
+function toSection(row: SectionRow): Section {
+  return {
+    id: row.id,
+    bookId: row.book_id,
+    name: row.name,
+    normalizedName: row.normalized_name,
+    sortOrder: row.sort_order,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 function toNote(row: NoteRow): Note {
   return {
     id: row.id,
     bookId: row.book_id,
+    sectionId: row.section_id ?? null,
     quote: row.quote,
     comment: row.comment,
     pageStart: row.page_start,
@@ -263,6 +315,16 @@ export class CardNoteDatabase {
     if (!bookColumns.some((column) => column.name === 'remark')) {
       this.#db.exec('ALTER TABLE books ADD COLUMN remark TEXT');
     }
+    // 老库迁移：既有 notes 表没有 section_id 列（笔记本内分类层）。
+    const noteColumns = this.#db.prepare('PRAGMA table_info(notes)').all() as unknown as Array<{
+      name: string;
+    }>;
+    if (!noteColumns.some((column) => column.name === 'section_id')) {
+      this.#db.exec(
+        'ALTER TABLE notes ADD COLUMN section_id TEXT REFERENCES sections(id) ON DELETE SET NULL',
+      );
+    }
+    this.#db.exec('CREATE INDEX IF NOT EXISTS idx_notes_book_section ON notes(book_id, section_id)');
     this.#now = options.now ?? Date.now;
     this.#filePath = filePath;
   }
@@ -425,8 +487,14 @@ export class CardNoteDatabase {
                  WHERE note_id IN (${noteIds.map(() => '?').join(', ')})`,
               )
               .all(...noteIds) as unknown as { id: string }[]);
+      const bookSections = this.#db
+        .prepare('SELECT id FROM sections WHERE book_id = ?')
+        .all(bookId) as unknown as { id: string }[];
       const now = this.#now();
       this.#recordSyncChange('book', bookId, 'tombstone', now);
+      for (const section of bookSections) {
+        this.#recordSyncChange('section', section.id, 'tombstone', now);
+      }
       for (const note of bookNotes) {
         this.#recordSyncChange('note', note.id, 'tombstone', now);
       }
@@ -451,6 +519,178 @@ export class CardNoteDatabase {
       throw new DomainError('笔记本不存在或已被删除');
     }
     return book;
+  }
+
+  getBookCounts(): Map<string, { sectionCount: number; noteCount: number }> {
+    const counts = new Map<string, { sectionCount: number; noteCount: number }>();
+    const sectionRows = this.#db
+      .prepare('SELECT book_id, COUNT(*) AS count FROM sections GROUP BY book_id')
+      .all() as unknown as Array<{ book_id: string; count: number }>;
+    for (const row of sectionRows) {
+      counts.set(row.book_id, { sectionCount: row.count, noteCount: 0 });
+    }
+    const noteRows = this.#db
+      .prepare('SELECT book_id, COUNT(*) AS count FROM notes GROUP BY book_id')
+      .all() as unknown as Array<{ book_id: string; count: number }>;
+    for (const row of noteRows) {
+      const current = counts.get(row.book_id) ?? { sectionCount: 0, noteCount: 0 };
+      counts.set(row.book_id, { ...current, noteCount: row.count });
+    }
+    return counts;
+  }
+
+  // ---- 笔记本内分类（sections；同书 normalized_name 唯一，按 sort_order 排序） ----
+
+  listSections(bookId: string): Section[] {
+    return (
+      this.#db
+        .prepare(
+          `SELECT * FROM sections
+           WHERE book_id = ?
+           ORDER BY sort_order ASC, created_at ASC, id ASC`,
+        )
+        .all(bookId) as unknown as SectionRow[]
+    ).map(toSection);
+  }
+
+  getSection(sectionId: string): Section | null {
+    const row = this.#db.prepare('SELECT * FROM sections WHERE id = ?').get(sectionId) as
+      SectionRow | undefined;
+    return row ? toSection(row) : null;
+  }
+
+  createSection(bookId: string, rawName: string): Section {
+    const name = rawName.trim();
+    const normalizedName = normalizeSectionName(name);
+    if (normalizedName === '') {
+      throw new DomainError('分类名称不能为空');
+    }
+    const now = this.#now();
+    return this.transaction(() => {
+      this.#requireBook(bookId);
+      const conflict = this.#db
+        .prepare('SELECT * FROM sections WHERE book_id = ? AND normalized_name = ?')
+        .get(bookId, normalizedName) as SectionRow | undefined;
+      if (conflict) {
+        throw new DomainError(`当前笔记本已存在同名分类：${conflict.name}`);
+      }
+      const maxRow = this.#db
+        .prepare('SELECT MAX(sort_order) AS max_order FROM sections WHERE book_id = ?')
+        .get(bookId) as { max_order: number | null };
+      const sortOrder = maxRow.max_order === null ? 0 : maxRow.max_order + 1;
+      const id = randomUUID();
+      this.#db
+        .prepare(
+          `INSERT INTO sections
+           (id, book_id, name, normalized_name, sort_order, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(id, bookId, name, normalizedName, sortOrder, now, now);
+      this.#recordSyncChange('section', id, 'upsert', now);
+      return { id, bookId, name, normalizedName, sortOrder, createdAt: now, updatedAt: now };
+    });
+  }
+
+  updateSection(sectionId: string, rawName: string): Section {
+    const name = rawName.trim();
+    const normalizedName = normalizeSectionName(name);
+    if (normalizedName === '') {
+      throw new DomainError('分类名称不能为空');
+    }
+    const now = this.#now();
+    return this.transaction(() => {
+      const existing = this.getSection(sectionId);
+      if (existing === null) {
+        throw new DomainError('分类不存在或已被删除');
+      }
+      const conflict = this.#db
+        .prepare('SELECT * FROM sections WHERE book_id = ? AND normalized_name = ? AND id <> ?')
+        .get(existing.bookId, normalizedName, sectionId) as SectionRow | undefined;
+      if (conflict) {
+        throw new DomainError(`当前笔记本已存在同名分类：${conflict.name}`);
+      }
+      this.#db
+        .prepare(
+          'UPDATE sections SET name = ?, normalized_name = ?, updated_at = ? WHERE id = ?',
+        )
+        .run(name, normalizedName, now, sectionId);
+      this.#recordSyncChange('section', sectionId, 'upsert', now);
+      return this.#requireSection(sectionId);
+    });
+  }
+
+  reorderSections(bookId: string, orderedSectionIds: readonly string[]): Section[] {
+    const now = this.#now();
+    return this.transaction(() => {
+      const current = this.listSections(bookId);
+      const currentById = new Map(current.map((section) => [section.id, section]));
+      const seen = new Set<string>();
+      const finalOrder: Section[] = [];
+      for (const id of orderedSectionIds) {
+        if (seen.has(id)) continue;
+        const section = currentById.get(id);
+        if (section === undefined) {
+          throw new DomainError('存在无效的分类');
+        }
+        seen.add(id);
+        finalOrder.push(section);
+      }
+      for (const section of current) {
+        if (!seen.has(section.id)) {
+          finalOrder.push(section);
+        }
+      }
+      for (let index = 0; index < finalOrder.length; index++) {
+        const section = finalOrder[index];
+        if (section === undefined || section.sortOrder === index) continue;
+        this.#db
+          .prepare('UPDATE sections SET sort_order = ?, updated_at = ? WHERE id = ?')
+          .run(index, now, section.id);
+        this.#recordSyncChange('section', section.id, 'upsert', now);
+      }
+      return this.listSections(bookId);
+    });
+  }
+
+  /**
+   * 删除分类：安全将下属笔记移至「未分类」（section_id = NULL），绝不删除笔记；
+   * 同步记录 section tombstone 与所有受影响笔记的 upsert。
+   */
+  deleteSection(sectionId: string): void {
+    this.transaction(() => {
+      const existing = this.getSection(sectionId);
+      if (existing === null) return;
+      const affectedNotes = this.#db
+        .prepare('SELECT id FROM notes WHERE section_id = ?')
+        .all(sectionId) as unknown as { id: string }[];
+      const now = this.#now();
+      this.#recordSyncChange('section', sectionId, 'tombstone', now);
+      if (affectedNotes.length > 0) {
+        this.#db
+          .prepare('UPDATE notes SET section_id = NULL, updated_at = ? WHERE section_id = ?')
+          .run(now, sectionId);
+        for (const note of affectedNotes) {
+          this.#recordSyncChange('note', note.id, 'upsert', now);
+        }
+      }
+      this.#db.prepare('DELETE FROM sections WHERE id = ?').run(sectionId);
+    });
+  }
+
+  #assertSectionBelongsToBook(bookId: string, sectionId: string | null): void {
+    if (sectionId === null) return;
+    const section = this.getSection(sectionId);
+    if (section === null || section.bookId !== bookId) {
+      throw new DomainError('所选分类不存在或不属于当前笔记本');
+    }
+  }
+
+  #requireSection(sectionId: string): Section {
+    const section = this.getSection(sectionId);
+    if (section === null) {
+      throw new DomainError('分类不存在或已被删除');
+    }
+    return section;
   }
 
   // ---- 标签（源 watchTags/ensureTag/renameTag/deleteTag；归一化名全局唯一） ----
@@ -579,17 +819,22 @@ export class CardNoteDatabase {
       // 与源一致：新笔记使用调用方传入的 noteId（编辑器预生成 UUID，
       // 附件草稿在首次保存前即可引用该 ID），仅未传时才生成。
       const id = input.noteId ?? randomUUID();
+      const targetBookId = existing?.bookId ?? input.bookId;
+      const nextSectionId =
+        input.sectionId !== undefined ? input.sectionId : (existing?.sectionId ?? null);
+      this.#assertSectionBelongsToBook(targetBookId, nextSectionId);
       const revision = (existing?.contentRevision ?? 0) + 1;
       if (existing === null) {
         this.#db
           .prepare(
             `INSERT INTO notes
-             (id, book_id, quote, comment, page_start, page_end, content_revision, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (id, book_id, section_id, quote, comment, page_start, page_end, content_revision, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             id,
-            input.bookId,
+            targetBookId,
+            nextSectionId,
             input.quote,
             input.comment,
             input.pageStart,
@@ -602,10 +847,19 @@ export class CardNoteDatabase {
         this.#db
           .prepare(
             `UPDATE notes
-             SET quote = ?, comment = ?, page_start = ?, page_end = ?, content_revision = ?, updated_at = ?
+             SET section_id = ?, quote = ?, comment = ?, page_start = ?, page_end = ?, content_revision = ?, updated_at = ?
              WHERE id = ?`,
           )
-          .run(input.quote, input.comment, input.pageStart, input.pageEnd, revision, now, id);
+          .run(
+            nextSectionId,
+            input.quote,
+            input.comment,
+            input.pageStart,
+            input.pageEnd,
+            revision,
+            now,
+            id,
+          );
       }
 
       const uniqueTagIds = [...new Set(input.tagIds ?? [])];
@@ -642,6 +896,23 @@ export class CardNoteDatabase {
       }
 
       return this.#requireNote(id);
+    });
+  }
+
+  /** 仅变更笔记所属分类（不递增 contentRevision）。 */
+  moveNoteToSection(noteId: string, sectionId: string | null): Note {
+    return this.transaction(() => {
+      const existing = this.#requireNote(noteId);
+      this.#assertSectionBelongsToBook(existing.bookId, sectionId);
+      if (existing.sectionId === sectionId) {
+        return existing;
+      }
+      const now = this.#now();
+      this.#db
+        .prepare('UPDATE notes SET section_id = ?, updated_at = ? WHERE id = ?')
+        .run(sectionId, now, noteId);
+      this.#recordSyncChange('note', noteId, 'upsert', now);
+      return this.#requireNote(noteId);
     });
   }
 
@@ -846,9 +1117,68 @@ export class CardNoteDatabase {
       .run(input.id, input.title, input.remark, input.createdAt, input.updatedAt);
   }
 
+  getAllSections(): Section[] {
+    return (this.#db.prepare('SELECT * FROM sections').all() as unknown as SectionRow[]).map(
+      toSection,
+    );
+  }
+
+  getSectionRow(sectionId: string): Section | null {
+    return this.getSection(sectionId);
+  }
+
+  getSectionsForBookRow(bookId: string): Section[] {
+    return this.listSections(bookId);
+  }
+
+  reassignNotesSectionDirect(fromSectionId: string, toSectionId: string | null): void {
+    this.#db
+      .prepare('UPDATE notes SET section_id = ? WHERE section_id = ?')
+      .run(toSectionId, fromSectionId);
+  }
+
+  upsertSectionRow(input: {
+    id: string;
+    bookId: string;
+    name: string;
+    normalizedName: string;
+    sortOrder: number;
+    createdAt: number;
+    updatedAt: number;
+  }): void {
+    this.#db
+      .prepare(
+        `INSERT INTO sections
+         (id, book_id, name, normalized_name, sort_order, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           book_id = excluded.book_id,
+           name = excluded.name,
+           normalized_name = excluded.normalized_name,
+           sort_order = excluded.sort_order,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.id,
+        input.bookId,
+        input.name,
+        input.normalizedName,
+        input.sortOrder,
+        input.createdAt,
+        input.updatedAt,
+      );
+  }
+
+  deleteSectionRowDirect(sectionId: string): void {
+    this.#db.prepare('DELETE FROM sections WHERE id = ?').run(sectionId);
+  }
+
   upsertNoteRow(input: {
     id: string;
     bookId: string;
+    sectionId?: string | null;
+    /** 为 false 时（如旧版客户端同步文档缺 sectionId 键），更新保留本地已有分类，避免静默清空。 */
+    hasSectionId?: boolean;
     quote: string;
     comment: string | null;
     pageStart: number | null;
@@ -857,15 +1187,53 @@ export class CardNoteDatabase {
     createdAt: number;
     updatedAt: number;
   }): void {
+    if (input.hasSectionId === false) {
+      this.#db
+        .prepare(
+          `INSERT INTO notes
+           (id, book_id, section_id, quote, comment, page_start, page_end, content_revision, created_at, updated_at)
+           VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             book_id = excluded.book_id,
+             quote = excluded.quote,
+             comment = excluded.comment,
+             page_start = excluded.page_start,
+             page_end = excluded.page_end,
+             content_revision = excluded.content_revision,
+             updated_at = excluded.updated_at`,
+        )
+        .run(
+          input.id,
+          input.bookId,
+          input.quote,
+          input.comment,
+          input.pageStart,
+          input.pageEnd,
+          input.contentRevision,
+          input.createdAt,
+          input.updatedAt,
+        );
+      return;
+    }
     this.#db
       .prepare(
-        `INSERT OR REPLACE INTO notes
-         (id, book_id, quote, comment, page_start, page_end, content_revision, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO notes
+         (id, book_id, section_id, quote, comment, page_start, page_end, content_revision, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           book_id = excluded.book_id,
+           section_id = excluded.section_id,
+           quote = excluded.quote,
+           comment = excluded.comment,
+           page_start = excluded.page_start,
+           page_end = excluded.page_end,
+           content_revision = excluded.content_revision,
+           updated_at = excluded.updated_at`,
       )
       .run(
         input.id,
         input.bookId,
+        input.sectionId ?? null,
         input.quote,
         input.comment,
         input.pageStart,

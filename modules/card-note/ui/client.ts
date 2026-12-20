@@ -23,6 +23,7 @@ import {
   type ReadAttachmentResultJson,
   type SavedResultJson,
   type SaveNoteResultJson,
+  type SectionJson,
   type SyncRunResultJson,
   type SyncStatusJson,
   type TagJson,
@@ -46,6 +47,7 @@ export type {
   ReadAttachmentResultJson,
   SavedResultJson,
   SaveNoteResultJson,
+  SectionJson,
   StatsJson,
   SyncRunResultJson,
   SyncStatusJson,
@@ -113,6 +115,17 @@ export const updateBook = (bookId: string, title: string, remark: string | null)
 export const deleteBook = (bookId: string) =>
   callPage<DeletedResultJson>(PAGE_ACTIONS.deleteBook, { bookId });
 
+export const listSections = (bookId: string) =>
+  callPage<SectionJson[]>(PAGE_ACTIONS.listSections, { bookId });
+export const createSection = (bookId: string, name: string) =>
+  callPage<SectionJson>(PAGE_ACTIONS.createSection, { bookId, name });
+export const updateSection = (sectionId: string, name: string) =>
+  callPage<SectionJson>(PAGE_ACTIONS.updateSection, { sectionId, name });
+export const reorderSections = (bookId: string, sectionIds: string[]) =>
+  callPage<SectionJson[]>(PAGE_ACTIONS.reorderSections, { bookId, sectionIds });
+export const deleteSection = (sectionId: string) =>
+  callPage<DeletedResultJson>(PAGE_ACTIONS.deleteSection, { sectionId });
+
 export const listNotes = (bookId: string, query = '') =>
   callPage<NoteJson[]>(PAGE_ACTIONS.listNotes, { bookId, query });
 export const getNote = (noteId: string) =>
@@ -120,6 +133,7 @@ export const getNote = (noteId: string) =>
 export const saveNote = (input: {
   noteId: string | null;
   bookId: string;
+  sectionId?: string | null;
   quote: string;
   comment: string | null;
   pageStart: number | null;
@@ -128,6 +142,8 @@ export const saveNote = (input: {
   /** 附件草稿（按展示顺序）；编辑器保存时必传（可为空数组），其他调用方不传则不动附件。 */
   attachments?: AttachmentDraftInput[];
 }) => callPage<SaveNoteResultJson>(PAGE_ACTIONS.saveNote, input);
+export const moveNoteToSection = (noteId: string, sectionId: string | null) =>
+  callPage<NoteJson>(PAGE_ACTIONS.moveNoteToSection, { noteId, sectionId });
 export const deleteNote = (noteId: string) =>
   callPage<DeletedResultJson>(PAGE_ACTIONS.deleteNote, { noteId });
 

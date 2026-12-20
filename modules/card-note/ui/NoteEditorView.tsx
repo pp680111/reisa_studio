@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Icon, IconButton } from '@reisa/ui';
 import { validateNoteContent } from '../domain/validation.ts';
 import {
+  createSection,
   deleteNote,
   ensureTag,
   errorMessage,
@@ -9,14 +10,17 @@ import {
   getNote,
   getNoteTags,
   listAttachments,
+  listSections,
   listTags,
   pickPath,
   probeAttachment,
   readAttachment,
   saveNote,
+  type SectionJson,
   type TagJson,
 } from './client.ts';
 import { MarkdownEditor } from './MarkdownEditor.tsx';
+import { PromptDialog } from './PromptDialog.tsx';
 
 /**
  * 笔记编辑器（源 NoteEditorPage，M2 完成度 + v0.2 结构调整）：
@@ -39,6 +43,7 @@ interface AttachmentDraft {
 interface EditorSnapshot {
   quote: string;
   comment: string;
+  sectionId: string | null;
   tagIds: string[];
   attachmentIds: string[];
 }
@@ -46,17 +51,22 @@ interface EditorSnapshot {
 export function NoteEditorView({
   bookId,
   noteId,
+  initialSectionId = null,
   notify,
   onBack,
   onFinished,
 }: {
   bookId: string;
   noteId: string | null;
+  initialSectionId?: string | null;
   notify: (message: string) => void;
   onBack: () => void;
   onFinished: () => void;
 }) {
   const [bookTitle, setBookTitle] = useState<string | null>(null);
+  const [sections, setSections] = useState<SectionJson[]>([]);
+  const [sectionId, setSectionId] = useState<string | null>(initialSectionId);
+  const [creatingSection, setCreatingSection] = useState(false);
   const [quote, setQuote] = useState('');
   const [comment, setComment] = useState('');
   const [quoteExpanded, setQuoteExpanded] = useState(false);
@@ -90,6 +100,8 @@ export function NoteEditorView({
           return;
         }
         setBookTitle(book.title);
+        const bookSections = await listSections(bookId);
+        setSections(bookSections);
         if (noteId !== null) {
           const note = await getNote(noteId);
           if (note === null) {
@@ -116,16 +128,29 @@ export function NoteEditorView({
           const nextPage = {
             quote: note.quote,
             comment: note.comment ?? '',
+            sectionId: note.sectionId,
             tagIds: [...noteTags.map((tag) => tag.id)].sort(),
             attachmentIds: drafts.map((draft) => draft.id),
           };
           setQuote(nextPage.quote);
           setComment(nextPage.comment);
+          setSectionId(nextPage.sectionId);
           setQuoteExpanded(nextPage.quote !== '');
           setSelectedTagIds(new Set(nextPage.tagIds));
           setSnapshot(nextPage);
         } else {
-          setSnapshot({ quote: '', comment: '', tagIds: [], attachmentIds: [] });
+          const preset =
+            initialSectionId !== null && bookSections.some((item) => item.id === initialSectionId)
+              ? initialSectionId
+              : null;
+          setSectionId(preset);
+          setSnapshot({
+            quote: '',
+            comment: '',
+            sectionId: preset,
+            tagIds: [],
+            attachmentIds: [],
+          });
         }
       } catch (error) {
         notify(errorMessage(error));
@@ -138,6 +163,7 @@ export function NoteEditorView({
   const dirty = useDirty({
     quote,
     comment,
+    sectionId,
     selectedTagIds,
     attachments,
     snapshot,
@@ -156,6 +182,7 @@ export function NoteEditorView({
       const result = await saveNote({
         noteId,
         bookId,
+        sectionId,
         quote: trimmedQuote,
         comment: comment.trim() === '' ? null : comment,
         pageStart: storedPages.start,
@@ -198,6 +225,18 @@ export function NoteEditorView({
       else next.add(tagId);
       return next;
     });
+  };
+
+  const handleCreateSection = async (name: string) => {
+    try {
+      const created = await createSection(bookId, name);
+      setSections(await listSections(bookId));
+      setSectionId(created.id);
+      notify(`已创建分类「${created.name}」`);
+    } catch (error) {
+      notify(errorMessage(error));
+      throw error;
+    }
   };
 
   const handleCreateTag = async () => {
@@ -311,15 +350,17 @@ export function NoteEditorView({
               <MarkdownEditor
                 value={quote}
                 onChange={setQuote}
+                compact
+                rows={4}
                 ariaLabel="原文摘录（可选）"
-                placeholder="粘贴或输入原文（支持 Markdown 与 LaTeX 公式）…"
+                placeholder="粘贴或输入原文（支持所见即所得与 LaTeX 公式）…"
               />
             )}
           </div>
 
           <div className="card-note-editor-section-title">
             <strong>笔记正文</strong>
-            <span>支持 Markdown 与公式</span>
+            <span>所见即所得 · 支持公式与表格</span>
           </div>
           <MarkdownEditor
             value={comment}
@@ -392,6 +433,35 @@ export function NoteEditorView({
           </div>
 
           <div className="card-note-tags-block">
+            <span className="card-note-tags-label">所属分类（可选）</span>
+            <select
+              className="card-note-section-select"
+              aria-label="所属分类"
+              value={sectionId ?? ''}
+              onChange={(event) =>
+                setSectionId(event.target.value === '' ? null : event.target.value)
+              }
+            >
+              <option value="">未分类</option>
+              {sections.map((section) => (
+                <option key={section.id} value={section.id}>
+                  {section.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="card-note-inline-link"
+              onClick={() => setCreatingSection(true)}
+            >
+              <Icon name="plus" size={13} /> 在此笔记本新建分类
+            </button>
+            <p className="card-note-editor-hint">
+              分类仅在当前笔记本内可见；每条笔记最多归属一个分类。
+            </p>
+          </div>
+
+          <div className="card-note-tags-block">
             <span className="card-note-tags-label">标签（可选）</span>
             {allTags.length > 0 && (
               <div className="card-note-tag-picker">
@@ -459,30 +529,43 @@ export function NoteEditorView({
           </div>
         </div>
       </div>
+
+      <PromptDialog
+        open={creatingSection}
+        title="新建分类"
+        label="分类名称"
+        hint="分类仅在当前笔记本内可见，不允许同名。"
+        placeholder="例如：核心概念、案例素材、待验证问题…"
+        confirmText="创建"
+        onSubmit={handleCreateSection}
+        onClose={() => setCreatingSection(false)}
+      />
     </div>
   );
 }
 
-/** 脏检查：文本字段 + 标签集合 + 附件草稿顺序（附件仅随保存落库，也纳入守卫）。 */
+/** 脏检查：文本字段 + 所属分类 + 标签集合 + 附件草稿顺序（附件仅随保存落库，也纳入守卫）。 */
 function useDirty(input: {
   quote: string;
   comment: string;
+  sectionId: string | null;
   selectedTagIds: Set<string>;
   attachments: AttachmentDraft[];
   snapshot: EditorSnapshot | null;
 }): boolean {
-  const { quote, comment, selectedTagIds, attachments, snapshot } = input;
+  const { quote, comment, sectionId, selectedTagIds, attachments, snapshot } = input;
   return useMemo(() => {
     if (snapshot === null) return false;
     if (quote !== snapshot.quote) return true;
     if (comment !== snapshot.comment) return true;
+    if (sectionId !== snapshot.sectionId) return true;
     const currentTags = [...selectedTagIds].sort();
     if (currentTags.length !== snapshot.tagIds.length) return true;
     if (currentTags.some((id, index) => id !== snapshot.tagIds[index])) return true;
     const currentAttachments = attachments.map((draft) => draft.id);
     if (currentAttachments.length !== snapshot.attachmentIds.length) return true;
     return currentAttachments.some((id, index) => id !== snapshot.attachmentIds[index]);
-  }, [quote, comment, selectedTagIds, attachments, snapshot]);
+  }, [quote, comment, sectionId, selectedTagIds, attachments, snapshot]);
 }
 
 function humanBytes(size: number): string {
